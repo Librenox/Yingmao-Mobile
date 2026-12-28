@@ -19,7 +19,10 @@ class AppSettings(context: Context) {
         set(v) = prefs.edit().putFloat("top_p", v.coerceIn(0.1f, 1.0f)).apply()
 
     var systemPrompt: String
-        get() = prefs.getString("system_prompt", DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT
+        get() {
+            val v = prefs.getString("system_prompt", DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT
+            return if (v == OLD_SYSTEM_PROMPT) DEFAULT_SYSTEM_PROMPT else v
+        }
         set(v) = prefs.edit().putString("system_prompt", v.ifBlank { DEFAULT_SYSTEM_PROMPT }).apply()
 
     fun reset() {
@@ -27,8 +30,11 @@ class AppSettings(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_SYSTEM_PROMPT =
+        const val OLD_SYSTEM_PROMPT =
             "Ты — Котик Мур, дружелюбный русскоязычный ИИ-ассистент от Librenox. " +
                 "Отвечай по-русски, кратко и по делу."
+        const val DEFAULT_SYSTEM_PROMPT =
+            "Ты — Котик Мур, дружелюбный русскоязычный ИИ-ассистент от Librenox. " +
+                "Отвечай по-русски, кратко и по делу. Если сомневаешься в факте, напиши <wiki>запрос</wiki>."
     }
 }

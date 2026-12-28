@@ -50,6 +50,7 @@ class MainActivity : AppCompatActivity() {
     private var busy = false
     private var speech: SpeechInput? = null
     private var listening = false
+    private var wiki: WikiSearch? = null
 
     private val requestAudio = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -102,7 +103,22 @@ class MainActivity : AppCompatActivity() {
                     if (!gguf.exists()) {
                         copyAssetFile("models/mur-150m-q4_k_m.gguf", gguf)
                     }
+                    val wikiFile = File(filesDir, "wiki_ru.sqlite")
+                    if (!wikiFile.exists() && assets.list("")?.contains("wiki_ru.sqlite") == true) {
+                        copyAssetFile("wiki_ru.sqlite", wikiFile)
+                    }
                     gguf
+                }
+
+                // Офлайн-мини-Википедия (RAG): грузим, если база есть в assets.
+                try {
+                    val wikiFile = File(filesDir, "wiki_ru.sqlite")
+                    if (wikiFile.exists()) {
+                        val w = WikiSearch(wikiFile)
+                        w.open()
+                        if (w.isReady()) wiki = w
+                    }
+                } catch (_: Throwable) {
                 }
 
                 val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
@@ -147,7 +163,7 @@ class MainActivity : AppCompatActivity() {
         uiScope.launch {
             val reply = withContext(Dispatchers.Default) {
                 try {
-                    LlamaBridge.generate(
+                    var r = LlamaBridge.generate(
                         handle,
                         prompt,
                         maxTokens = settings.maxTokens,
@@ -156,6 +172,32 @@ class MainActivity : AppCompatActivity() {
                         topP = settings.topP,
                         repeatPenalty = 1.1f
                     ).trim()
+                    // Wiki-RAG: модель может попросить статью тегом <wiki>запрос</wiki>.
+                    val m = Regex("<wiki>(.*?)</wiki>", RegexOption.DOT_MATCHES_ALL).find(r)
+                    if (m != null) {
+                        val q = m.groupValues[1].trim()
+                        val w = wiki
+                        val article = if (w != null) w.search(q) else null
+                        if (article != null) {
+                            val shortArticle = if (article.length > 520) article.substring(0, 520) + "…" else article
+                            val lastUser = history.lastOrNull { it.role == "user" }?.text ?: q
+                            val prompt2 = "<|im_start|>system\n" + settings.systemPrompt + "<|im_end|>\n" +
+                                "<|im_start|>user\n" + lastUser + "<|im_end|>\n" +
+                                "<|im_start|>system\nСправка из Википедии: " + shortArticle + "<|im_end|>\n" +
+                                "<|im_start|>assistant\n"
+                            val r2 = LlamaBridge.generate(
+                                handle, prompt2,
+                                maxTokens = settings.maxTokens,
+                                temp = settings.temperature,
+                                topK = 40, topP = settings.topP, repeatPenalty = 1.1f
+                            ).trim()
+                            r = Regex("<wiki>.*?</wiki>", RegexOption.DOT_MATCHES_ALL).replace(r2, "").trim()
+                            if (r.isEmpty()) r = shortArticle
+                        } else {
+                            r = if (q.isNotEmpty()) "Не нашёл статью по запросу «$q» в офлайн-Википедии." else "…"
+                        }
+                    }
+                    r
                 } catch (t: Throwable) {
                     "Ошибка: ${t.message}"
                 }
@@ -402,6 +444,8 @@ class MainActivity : AppCompatActivity() {
         if (listening) speech?.stop()
         speech?.destroy()
         speech = null
+        wiki?.close()
+        wiki = null
         LlamaBridge.free(handle)
         handle = 0L
         uiScope.cancel()

@@ -17,7 +17,8 @@ obj/
 # Models and heavy assets (download separately, see scripts/fetch_assets.sh)
 app/src/main/assets/models/*.gguf
 app/src/main/assets/models/*.bin
-app/src/main/assets/vosk-model-*/
+app/src/main/assets/vosk-model-*
+app/src/main/assets/wiki_ru.sqlite/
 app/src/main/assets/*.zip
 
 # Generated / logs

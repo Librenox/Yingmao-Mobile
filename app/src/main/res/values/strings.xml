@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">Котик Мур</string>
+    <string name="app_subtitle">Librenox · офлайн</string>
+    <string name="hint">Написать сообщение…</string>
+    <string name="send">Отправить</string>
+    <string name="mic">Голос</string>
+    <string name="model_loading">Загрузка модели…</string>
+    <string name="model_ready">Котик готов · офлайн</string>
+    <string name="model_error">Ошибка: %1$s</string>
+    <string name="listening">Слушаю…</string>
+    <string name="thinking">Котик думает…</string>
+    <string name="policy">Политика</string>
+    <string name="settings">Настройки</string>
+    <string name="new_chat">Новый чат</string>
+    <string name="copy">Копировать</string>
+    <string name="copied">Скопировано</string>
+    <string name="greeting">Привет! Я Котик Мур — офлайн-ассистент от Librenox. Спроси что-нибудь или нажми на микрофон, чтобы говорить голосом. Интернет мне не нужен: всё работает прямо на телефоне.</string>
+    <string name="policy_text">ПОЛИТИКА КОНФИДЕНЦИАЛЬНОСТИ\n\nПриложение «Котик Мур» (Kotik Mur) от Librenox работает полностью офлайн.\n\n1. Какие данные мы собираем\nНикаких. Приложение не передаёт и не сохраняет ваши сообщения, голос или персональные данные на серверах Librenox. У приложения нет доступа в интернет.\n\n2. Где хранятся данные\nИстория чата и настройки хранятся только на вашем устройстве. Диалог с моделью происходит локально, на процессоре телефона.\n\n3. Микрофон\nДоступ к микрофону используется только для голосового ввода (распознавание речи Vosk) по нажатию кнопки. Аудио никуда не отправляется.\n\n4. Реклама и аналитика\nПриложение не содержит рекламы, трекеров и сторонней аналитики.\n\n5. Ответственность модели\nМодель может ошибаться и выдумывать факты. Проверяйте важную информацию. Ответы модели не являются медицинской, юридической или финансовой консультацией.\n\n6. Лицензии компонентов\n• Котик Мур (Mur) — модель и код Librenox, лицензия Mur (бесплатная коммерция до 500 000 ₽/мес, код MIT).\n• llama.cpp — MIT License, форк с поддержкой архитектуры Mur.\n• Vosk — Apache License 2.0 (голосовое распознавание, временно до выхода Mur-ASR).\n• AndroidX, Material Components — Apache License 2.0.\n\n7. Версия\nKotik Mur 0.2.0 · Librenox · 2026\n\nПо вопросам: librenox.com</string>
+</resources>

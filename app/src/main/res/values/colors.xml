@@ -1,0 +1,9 @@
+<resources>
+    <color name="kotik_primary">#2E6B57</color>
+    <color name="kotik_primary_dark">#1F4C3E</color>
+    <color name="kotik_bg">#F6F7F2</color>
+    <color name="kotik_user">#D9F2E6</color>
+    <color name="kotik_assistant">#FFFFFF</color>
+    <color name="kotik_stroke">#E3EAE6</color>
+    <color name="white">#FFFFFF</color>
+</resources>

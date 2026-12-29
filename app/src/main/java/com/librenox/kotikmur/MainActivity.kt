@@ -397,7 +397,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAbout() {
         val d = AlertDialog.Builder(this)
-            .setTitle("Котик Мур")
+            .setTitle("Yingmao")
             .setMessage(
                 "Офлайн-ИИ-ассистент от Librenox.\n\n" +
                     "Версия: 0.0.1\n" +

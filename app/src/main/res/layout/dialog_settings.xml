@@ -9,7 +9,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:text="Температура (креативность)"
-        android:textColor="#1C2B25"
+        android:textColor="@color/kotik_text"
         android:textSize="14sp" />
 
     <TextView
@@ -33,7 +33,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
         android:text="Максимум токенов ответа (32–512)"
-        android:textColor="#1C2B25"
+        android:textColor="@color/kotik_text"
         android:textSize="14sp" />
 
     <EditText
@@ -41,6 +41,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:inputType="number"
+        android:textColor="@color/kotik_text"
+        android:textColorHint="@color/kotik_muted"
         android:maxLength="3"
         android:textSize="16sp" />
 
@@ -49,7 +51,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
         android:text="Системный промпт (кто такой Котик)"
-        android:textColor="#1C2B25"
+        android:textColor="@color/kotik_text"
         android:textSize="14sp" />
 
     <EditText
@@ -58,6 +60,8 @@
         android:layout_height="wrap_content"
         android:gravity="top"
         android:inputType="textMultiLine"
+        android:textColor="@color/kotik_text"
+        android:textColorHint="@color/kotik_muted"
         android:minLines="3"
         android:maxLines="6"
         android:textSize="14sp" />

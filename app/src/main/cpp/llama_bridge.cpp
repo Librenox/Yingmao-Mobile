@@ -2,6 +2,7 @@
 #include <jni.h>
 #include <android/log.h>
 
+#include <atomic>
 #include <cstring>
 #include <ctime>
 #include <string>
@@ -21,6 +22,7 @@ struct Session {
     const llama_vocab * vocab = nullptr;
     int32_t n_ctx = 0;
     int32_t n_batch = 512;
+    std::atomic<bool> stop{false};
 };
 
 std::string jstr(JNIEnv * env, jstring js) {
@@ -121,17 +123,12 @@ Java_com_librenox_kotikmur_LlamaBridge_nativeFree(JNIEnv *, jclass, jlong handle
     llama_backend_free();
 }
 
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_librenox_kotikmur_LlamaBridge_nativeGenerate(
-        JNIEnv * env, jclass, jlong handle, jstring jprompt,
-        jint max_tokens, jfloat temp, jint top_k, jfloat top_p,
-        jfloat repeat_penalty, jint seed) {
-    auto * s = reinterpret_cast<Session *>(handle);
-    if (s == nullptr || s->ctx == nullptr) {
-        return env->NewStringUTF("");
-    }
-
-    std::string prompt = jstr(env, jprompt);
+static std::string generate_impl(
+        Session * s, const std::string & prompt, jint max_tokens, jfloat temp,
+        jint top_k, jfloat top_p, jfloat repeat_penalty, jint seed,
+        JNIEnv * env, jobject callback) {
+    if (s == nullptr || s->ctx == nullptr) return {};
+    s->stop.store(false);
 
     // Сброс KV-кэша перед новым запросом.
     llama_memory_clear(llama_get_memory(s->ctx), true);
@@ -141,13 +138,13 @@ Java_com_librenox_kotikmur_LlamaBridge_nativeGenerate(
                                         nullptr, 0, true, true);
     if (n_prompt <= 0) {
         LOGE("tokenize failed");
-        return env->NewStringUTF("");
+        return {};
     }
     std::vector<llama_token> tokens((size_t) n_prompt);
     if (llama_tokenize(s->vocab, prompt.data(), (int32_t) prompt.size(),
                        tokens.data(), n_prompt, true, true) < 0) {
         LOGE("tokenize fill failed");
-        return env->NewStringUTF("");
+        return {};
     }
 
     // Ограничиваем промпт, оставляя место под генерацию.
@@ -186,18 +183,43 @@ Java_com_librenox_kotikmur_LlamaBridge_nativeGenerate(
         pos += chunk;
     }
 
+    // JNI callback для потоковой выдачи токенов.
+    jmethodID cb_mid = nullptr;
+    if (callback != nullptr && env != nullptr) {
+        jclass cb_cls = env->GetObjectClass(callback);
+        if (cb_cls != nullptr) {
+            cb_mid = env->GetMethodID(cb_cls, "onToken", "(Ljava/lang/String;)V");
+            env->DeleteLocalRef(cb_cls);
+        }
+    }
+
     std::string out;
     if (ok) {
         for (int32_t i = 0; i < max_new; ++i) {
+            if (s->stop.load()) break;
             llama_token tok = llama_sampler_sample(smpl, s->ctx, -1);
             if (llama_vocab_is_eog(s->vocab, tok)) break;
             std::string piece = token_piece(s->vocab, tok);
-            // Стоп по chatml-тегу, если модель его генерит.
             if (piece.find("<|im_end|>") != std::string::npos) {
-                out += piece.substr(0, piece.find("<|im_end|>"));
+                std::string head = piece.substr(0, piece.find("<|im_end|>"));
+                if (!head.empty()) {
+                    out += head;
+                    if (cb_mid && env && callback) {
+                        jstring js = env->NewStringUTF(head.c_str());
+                        env->CallVoidMethod(callback, cb_mid, js);
+                        env->DeleteLocalRef(js);
+                        if (env->ExceptionCheck()) env->ExceptionClear();
+                    }
+                }
                 break;
             }
             out += piece;
+            if (cb_mid && env && callback) {
+                jstring js = env->NewStringUTF(piece.c_str());
+                env->CallVoidMethod(callback, cb_mid, js);
+                env->DeleteLocalRef(js);
+                if (env->ExceptionCheck()) env->ExceptionClear();
+            }
             if (!eval_tokens(s, &tok, 1, pos)) break;
             pos += 1;
         }
@@ -206,5 +228,33 @@ Java_com_librenox_kotikmur_LlamaBridge_nativeGenerate(
     }
 
     llama_sampler_free(smpl);
+    return out;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_librenox_kotikmur_LlamaBridge_nativeGenerate(
+        JNIEnv * env, jclass, jlong handle, jstring jprompt,
+        jint max_tokens, jfloat temp, jint top_k, jfloat top_p,
+        jfloat repeat_penalty, jint seed) {
+    auto * s = reinterpret_cast<Session *>(handle);
+    std::string prompt = jstr(env, jprompt);
+    std::string out = generate_impl(s, prompt, max_tokens, temp, top_k, top_p, repeat_penalty, seed, nullptr, nullptr);
     return env->NewStringUTF(out.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_librenox_kotikmur_LlamaBridge_nativeGenerateStream(
+        JNIEnv * env, jclass, jlong handle, jstring jprompt,
+        jint max_tokens, jfloat temp, jint top_k, jfloat top_p,
+        jfloat repeat_penalty, jint seed, jobject callback) {
+    auto * s = reinterpret_cast<Session *>(handle);
+    std::string prompt = jstr(env, jprompt);
+    std::string out = generate_impl(s, prompt, max_tokens, temp, top_k, top_p, repeat_penalty, seed, env, callback);
+    return env->NewStringUTF(out.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_librenox_kotikmur_LlamaBridge_nativeCancel(JNIEnv *, jclass, jlong handle) {
+    auto * s = reinterpret_cast<Session *>(handle);
+    if (s != nullptr) s->stop.store(true);
 }

@@ -1,9 +1,13 @@
 <resources>
-    <color name="kotik_primary">#2E6B57</color>
-    <color name="kotik_primary_dark">#1F4C3E</color>
-    <color name="kotik_bg">#F6F7F2</color>
-    <color name="kotik_user">#D9F2E6</color>
-    <color name="kotik_assistant">#FFFFFF</color>
-    <color name="kotik_stroke">#E3EAE6</color>
+    <color name="kotik_primary">#43A37F</color>
+    <color name="kotik_primary_dark">#152622</color>
+    <color name="kotik_bg">#0E1214</color>
+    <color name="kotik_surface">#171D20</color>
+    <color name="kotik_input_bg">#141A1D</color>
+    <color name="kotik_user">#1F3D34</color>
+    <color name="kotik_assistant">#1A2125</color>
+    <color name="kotik_stroke">#2A343A</color>
+    <color name="kotik_text">#E6EDE9</color>
+    <color name="kotik_muted">#93A69D</color>
     <color name="white">#FFFFFF</color>
 </resources>

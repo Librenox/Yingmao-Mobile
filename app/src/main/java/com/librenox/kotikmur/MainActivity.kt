@@ -7,10 +7,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.LayoutInflater
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.PopupMenu
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -52,6 +56,12 @@ class MainActivity : AppCompatActivity() {
     private var listening = false
     private var wiki: WikiSearch? = null
 
+    // Состояние потоковой генерации
+    private var genTokens = 0
+    private var genStartMs = 0L
+    private var genLastUi = 0L
+    private var cancelRequested = false
+
     private val requestAudio = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -61,6 +71,16 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        // Ограничиваем ширину интерфейса: на планшетах/больших экранах контент не растягивается.
+        val rootContent = findViewById<View>(R.id.rootContent)
+        val dm = resources.displayMetrics
+        val maxWidthPx = (560f * dm.density).toInt()
+        val targetWidth = minOf(dm.widthPixels, maxWidthPx)
+        val lp = rootContent.layoutParams as FrameLayout.LayoutParams
+        lp.width = targetWidth
+        lp.height = FrameLayout.LayoutParams.MATCH_PARENT
+        rootContent.layoutParams = lp
 
         settings = AppSettings(this)
 
@@ -74,19 +94,70 @@ class MainActivity : AppCompatActivity() {
         adapter = ChatAdapter(history) { text -> copyText(text) }
         rv.adapter = adapter
 
-        btnSend.setOnClickListener { sendCurrent() }
-        btnMic.setOnClickListener { onMicClick() }
-        findViewById<ImageButton>(R.id.btnPolicy).setOnClickListener {
-            startActivity(Intent(this, PolicyActivity::class.java))
+        btnSend.setOnClickListener {
+            if (busy) stopGeneration() else sendCurrent()
         }
-        findViewById<ImageButton>(R.id.btnSettings).setOnClickListener { showSettings() }
-        findViewById<ImageButton>(R.id.btnNewChat).setOnClickListener { newChat() }
+        btnMic.setOnClickListener { onMicClick() }
+
+        val btnMenu = findViewById<ImageButton>(R.id.btnMenu)
+        btnMenu.setOnClickListener { showMenu(btnMenu) }
 
         loadHistory()
         btnSend.isEnabled = false
         btnMic.isEnabled = false
 
         prepare()
+    }
+
+    private fun showMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menuInflater.inflate(R.menu.menu_main, popup.menu)
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                R.id.action_new_chat -> { newChat(); true }
+                R.id.action_settings -> { showSettings(); true }
+                R.id.action_policy -> {
+                    startActivity(Intent(this, PolicyActivity::class.java)); true
+                }
+                R.id.action_clear_history -> { confirmClearHistory(); true }
+                R.id.action_about -> { showAbout(); true }
+                else -> false
+            }
+        }
+        popup.show()
+    }
+
+    private fun showAbout() {
+        AlertDialog.Builder(this)
+            .setTitle("Котик Мур")
+            .setMessage(
+                "Офлайн-ИИ-ассистент от Librenox.\n\n" +
+                    "Версия: 0.4.0\n" +
+                    "Модель: Mur-150M (Q4_K_M), архитектура Mur (GLA + GQA + PLE)\n" +
+                    "Голос: Vosk RU (временно, до Mur-ASR)\n" +
+                    "Справка: офлайн-Википедия (18 000 статей, CC BY-SA 4.0)\n\n" +
+                    "Всё работает на устройстве, без интернета."
+            )
+            .setPositiveButton("Ок", null)
+            .show()
+    }
+
+    private fun confirmClearHistory() {
+        if (busy) {
+            toast("Котик ещё отвечает…")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Очистить историю?")
+            .setMessage("Все сообщения этого чата будут удалены.")
+            .setPositiveButton("Очистить") { _, _ ->
+                history.clear()
+                adapter.notifyDataSetChanged()
+                addGreeting()
+                saveHistory()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     private fun prepare() {
@@ -110,7 +181,6 @@ class MainActivity : AppCompatActivity() {
                     gguf
                 }
 
-                // Офлайн-мини-Википедия (RAG): грузим, если база есть в assets.
                 try {
                     val wikiFile = File(filesDir, "wiki_ru.sqlite")
                     if (wikiFile.exists()) {
@@ -132,7 +202,6 @@ class MainActivity : AppCompatActivity() {
                 btnMic.isEnabled = true
                 tvStatus.text = getString(R.string.model_ready)
 
-                // Vosk грузим в фоне, чтобы не тормозить старт.
                 uiScope.launch(Dispatchers.IO) {
                     try {
                         val voskDir = File(filesDir, "vosk-model-small-ru-0.22")
@@ -156,57 +225,123 @@ class MainActivity : AppCompatActivity() {
         etInput.setText("")
         addMessage(ChatMessage("user", text))
         saveHistory()
-
         val prompt = buildPrompt()
+        addMessage(ChatMessage("assistant", "…"))
+        val msgIdx = history.size - 1
+
+        genTokens = 0
+        genLastUi = 0L
+        genStartMs = SystemClock.elapsedRealtime()
+        cancelRequested = false
         setBusy(true)
 
         uiScope.launch {
-            val reply = withContext(Dispatchers.Default) {
-                try {
-                    var r = LlamaBridge.generate(
-                        handle,
-                        prompt,
-                        maxTokens = settings.maxTokens,
-                        temp = settings.temperature,
-                        topK = 40,
-                        topP = settings.topP,
-                        repeatPenalty = 1.1f
-                    ).trim()
-                    // Wiki-RAG: модель может попросить статью тегом <wiki>запрос</wiki>.
-                    val m = Regex("<wiki>(.*?)</wiki>", RegexOption.DOT_MATCHES_ALL).find(r)
-                    if (m != null) {
-                        val q = m.groupValues[1].trim()
-                        val w = wiki
-                        val article = if (w != null) w.search(q) else null
-                        if (article != null) {
-                            val shortArticle = if (article.length > 520) article.substring(0, 520) + "…" else article
-                            val lastUser = history.lastOrNull { it.role == "user" }?.text ?: q
-                            val prompt2 = "<|im_start|>system\n" + settings.systemPrompt + "<|im_end|>\n" +
-                                "<|im_start|>user\n" + lastUser + "<|im_end|>\n" +
-                                "<|im_start|>system\nСправка из Википедии: " + shortArticle + "<|im_end|>\n" +
-                                "<|im_start|>assistant\n"
-                            val r2 = LlamaBridge.generate(
-                                handle, prompt2,
-                                maxTokens = settings.maxTokens,
-                                temp = settings.temperature,
-                                topK = 40, topP = settings.topP, repeatPenalty = 1.1f
-                            ).trim()
-                            r = Regex("<wiki>.*?</wiki>", RegexOption.DOT_MATCHES_ALL).replace(r2, "").trim()
-                            if (r.isEmpty()) r = shortArticle
-                        } else {
-                            r = if (q.isNotEmpty()) "Не нашёл статью по запросу «$q» в офлайн-Википедии." else "…"
+            var reply = ""
+            try {
+                reply = generateInto(msgIdx, prompt).trim()
+            } catch (t: Throwable) {
+                reply = "Ошибка: ${t.message}"
+            }
+
+            if (!cancelRequested) {
+                val m = Regex("<wiki>(.*?)</wiki>", RegexOption.DOT_MATCHES_ALL).find(reply)
+                if (m != null) {
+                    val q = m.groupValues[1].trim()
+                    val w = wiki
+                    val article = if (w != null) w.search(q) else null
+                    if (article != null) {
+                        val shortArticle = if (article.length > 520) article.substring(0, 520) + "…" else article
+                        val lastUser = history.lastOrNull { it.role == "user" }?.text ?: q
+                        val prompt2 = "<|im_start|>system\n" + settings.systemPrompt + "<|im_end|>\n" +
+                            "<|im_start|>user\n" + lastUser + "<|im_end|>\n" +
+                            "<|im_start|>system\nСправка из Википедии: " + shortArticle + "<|im_end|>\n" +
+                            "<|im_start|>assistant\n"
+                        history[msgIdx].text = "Ищу в Википедии…"
+                        adapter.notifyItemChanged(msgIdx)
+                        try {
+                            val r2 = generateInto(msgIdx, prompt2).trim()
+                            reply = Regex("<wiki>.*?</wiki>", RegexOption.DOT_MATCHES_ALL).replace(r2, "").trim()
+                            if (reply.isEmpty()) reply = shortArticle
+                        } catch (t: Throwable) {
+                            reply = "Ошибка: ${t.message}"
                         }
+                    } else {
+                        reply = if (q.isNotEmpty()) "Не нашёл статью по запросу «$q» в офлайн-Википедии." else "…"
                     }
-                    r
-                } catch (t: Throwable) {
-                    "Ошибка: ${t.message}"
                 }
             }
-            val answer = reply.ifEmpty { "…" }
-            addMessage(ChatMessage("assistant", answer))
+
+            val elapsed = ((SystemClock.elapsedRealtime() - genStartMs) / 1000f).coerceAtLeast(0.01f)
+            val finalText = when {
+                reply.isNotEmpty() -> reply
+                cancelRequested -> "(остановлено)"
+                else -> "…"
+            }
+            if (msgIdx < history.size) {
+                history[msgIdx].text = finalText
+                adapter.notifyItemChanged(msgIdx)
+                rv.scrollToPosition(history.size - 1)
+            }
             saveHistory()
             setBusy(false)
+            val speed = genTokens / elapsed
+            tvStatus.text = String.format(
+                Locale.US, "%s • %d ток • %.1f с • %.1f ток/с",
+                if (cancelRequested) "Остановлено" else "Готово", genTokens, elapsed, speed
+            )
         }
+    }
+
+    /** Стриминг генерации в сообщение msgIdx; возвращает полный текст. */
+    private suspend fun generateInto(msgIdx: Int, prompt: String): String = withContext(Dispatchers.Default) {
+        val sb = StringBuilder()
+        val cb = object : LlamaBridge.TokenCallback {
+            override fun onToken(piece: String) {
+                sb.append(piece)
+                genTokens++
+                val now = SystemClock.elapsedRealtime()
+                if (now - genLastUi >= 70 || piece.contains("\n")) {
+                    genLastUi = now
+                    val snapshot = sb.toString()
+                    val el = (now - genStartMs) / 1000f
+                    uiScope.launch {
+                        if (msgIdx < history.size) {
+                            history[msgIdx].text = snapshot
+                            adapter.notifyItemChanged(msgIdx)
+                            rv.scrollToPosition(history.size - 1)
+                        }
+                        tvStatus.text = String.format(Locale.US, "Печатает… %d ток • %.1f с", genTokens, el)
+                    }
+                }
+            }
+        }
+        val out = LlamaBridge.generateStream(
+            handle, prompt,
+            maxTokens = settings.maxTokens,
+            temp = settings.temperature,
+            topK = 40,
+            topP = settings.topP,
+            repeatPenalty = 1.1f,
+            callback = cb
+        )
+        // Финальное обновление текста, если последний фрагмент не успел отрисоваться.
+        val finalSnapshot = sb.toString()
+        if (finalSnapshot.isNotEmpty()) {
+            uiScope.launch {
+                if (msgIdx < history.size && !busy.not() && history[msgIdx].text != finalSnapshot) {
+                    history[msgIdx].text = finalSnapshot
+                    adapter.notifyItemChanged(msgIdx)
+                }
+            }
+        }
+        out
+    }
+
+    private fun stopGeneration() {
+        if (!busy) return
+        cancelRequested = true
+        LlamaBridge.cancel(handle)
+        tvStatus.text = "Останавливаю…"
     }
 
     private fun addMessage(msg: ChatMessage) {
@@ -217,10 +352,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun setBusy(value: Boolean) {
         busy = value
-        btnSend.isEnabled = !value && modelReady
+        btnSend.isEnabled = if (value) true else modelReady
+        btnSend.text = if (value) getString(R.string.stop) else getString(R.string.send)
+        btnSend.backgroundTintList = ContextCompat.getColorStateList(
+            this, if (value) android.R.color.holo_red_dark else R.color.kotik_primary
+        )
         btnMic.isEnabled = !value && modelReady
-        tvStatus.text = if (value) getString(R.string.thinking) else getString(R.string.model_ready)
         etInput.isEnabled = !value
+        if (value) tvStatus.text = getString(R.string.thinking)
     }
 
     private fun buildPrompt(): String {
@@ -229,7 +368,6 @@ class MainActivity : AppCompatActivity() {
             .append(settings.systemPrompt)
             .append("<|im_end|>\n")
 
-        // Оставляем последние сообщения, чтобы не выйти за контекст 1024.
         var chars = sb.length
         val recent = mutableListOf<ChatMessage>()
         for (m in history.asReversed()) {
@@ -254,6 +392,7 @@ class MainActivity : AppCompatActivity() {
         adapter.notifyDataSetChanged()
         addGreeting()
         saveHistory()
+        tvStatus.text = getString(R.string.model_ready)
     }
 
     private fun addGreeting() {
@@ -349,7 +488,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onMicClick() {
-        if (!modelReady) return
+        if (!modelReady || busy) return
         if (listening) {
             speech?.stop()
             stopListeningUi()
@@ -441,6 +580,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (busy && handle != 0L) LlamaBridge.cancel(handle)
         if (listening) speech?.stop()
         speech?.destroy()
         speech = null

@@ -16,14 +16,18 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
-import android.widget.PopupMenu
+import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.CoroutineScope
@@ -64,6 +68,11 @@ class MainActivity : AppCompatActivity() {
     private var listening = false
     private var wiki: WikiSearch? = null
 
+    // Боковое меню (выезжает слева по нажатию на три точки)
+    private lateinit var drawerScrim: View
+    private lateinit var drawerPanel: LinearLayout
+    private var drawerOpen = false
+
     // Состояние потоковой генерации
     private var genTokens = 0
     private var genStartMs = 0L
@@ -85,6 +94,17 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        // Рисуем под системными панелями сами: контент получает отступы по inset'ам,
+        // поэтому заголовок больше не залезает на часы/статус-бар (Android 15 edge-to-edge).
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val rootFrame = findViewById<View>(R.id.rootFrame)
+        ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            v.setPadding(0, bars.top, 0, maxOf(bars.bottom, ime.bottom))
+            insets
+        }
 
         // Ограничиваем ширину интерфейса: на планшетах/больших экранах контент не растягивается.
         val rootContent = findViewById<View>(R.id.rootContent)
@@ -113,8 +133,19 @@ class MainActivity : AppCompatActivity() {
         }
         btnMic.setOnClickListener { onMicClick() }
 
+        setupDrawer()
+
         val btnMenu = findViewById<ImageButton>(R.id.btnMenu)
-        btnMenu.setOnClickListener { showMenu(btnMenu) }
+        btnMenu.setOnClickListener { if (drawerOpen) closeDrawer() else openDrawer() }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (drawerOpen) closeDrawer() else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
 
         loadHistory()
         btnSend.isEnabled = false
@@ -300,30 +331,72 @@ class MainActivity : AppCompatActivity() {
             }
         }
         b.setNegativeButton("Закрыть", null)
-        b.show()
+        showStyled(b.create())
     }
 
-    private fun showMenu(anchor: View) {
-        val popup = PopupMenu(this, anchor)
-        popup.menuInflater.inflate(R.menu.menu_main, popup.menu)
-        popup.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                R.id.action_new_chat -> { newChat(); true }
-                R.id.action_models -> { showModelsDialog(); true }
-                R.id.action_settings -> { showSettings(); true }
-                R.id.action_policy -> {
-                    startActivity(Intent(this, PolicyActivity::class.java)); true
-                }
-                R.id.action_clear_history -> { confirmClearHistory(); true }
-                R.id.action_about -> { showAbout(); true }
-                else -> false
-            }
+    private fun setupDrawer() {
+        drawerScrim = findViewById(R.id.drawerScrim)
+        drawerPanel = findViewById(R.id.drawerPanel)
+        drawerScrim.setOnClickListener { closeDrawer() }
+
+        findViewById<View>(R.id.drawerNewChat).setOnClickListener {
+            closeDrawer()
+            newChat()
         }
-        popup.show()
+        findViewById<View>(R.id.drawerModels).setOnClickListener {
+            closeDrawer()
+            showModelsDialog()
+        }
+        findViewById<View>(R.id.drawerSettings).setOnClickListener {
+            closeDrawer()
+            showSettings()
+        }
+        findViewById<View>(R.id.drawerPolicy).setOnClickListener {
+            closeDrawer()
+            startActivity(Intent(this, PolicyActivity::class.java))
+        }
+        findViewById<View>(R.id.drawerAbout).setOnClickListener {
+            closeDrawer()
+            showAbout()
+        }
+        findViewById<View>(R.id.drawerClear).setOnClickListener {
+            closeDrawer()
+            confirmClearHistory()
+        }
+    }
+
+    private fun drawerWidthPx(): Float = 300f * resources.displayMetrics.density
+
+    private fun openDrawer() {
+        if (drawerOpen) return
+        drawerOpen = true
+        val w = drawerWidthPx()
+        drawerPanel.visibility = View.VISIBLE
+        drawerPanel.translationX = -w
+        drawerPanel.animate().translationX(0f).setDuration(220).start()
+        drawerScrim.visibility = View.VISIBLE
+        drawerScrim.alpha = 0f
+        drawerScrim.animate().alpha(1f).setDuration(220).start()
+    }
+
+    private fun closeDrawer() {
+        if (!drawerOpen) return
+        drawerOpen = false
+        val w = drawerWidthPx()
+        drawerPanel.animate().translationX(-w).setDuration(200)
+            .withEndAction { drawerPanel.visibility = View.INVISIBLE }.start()
+        drawerScrim.animate().alpha(0f).setDuration(200)
+            .withEndAction { drawerScrim.visibility = View.GONE }.start()
+    }
+
+    /** Показывает диалог в нашем стиле (тёмная скруглённая карточка вместо системной серой). */
+    private fun showStyled(dialog: AlertDialog) {
+        dialog.window?.setBackgroundDrawableResource(R.drawable.bg_dialog)
+        dialog.show()
     }
 
     private fun showAbout() {
-        AlertDialog.Builder(this)
+        val d = AlertDialog.Builder(this)
             .setTitle("Котик Мур")
             .setMessage(
                 "Офлайн-ИИ-ассистент от Librenox.\n\n" +
@@ -335,7 +408,8 @@ class MainActivity : AppCompatActivity() {
                     "Всё работает на устройстве, без интернета."
             )
             .setPositiveButton("Ок", null)
-            .show()
+            .create()
+        showStyled(d)
     }
 
     private fun confirmClearHistory() {
@@ -343,7 +417,7 @@ class MainActivity : AppCompatActivity() {
             toast("Котик ещё отвечает…")
             return
         }
-        AlertDialog.Builder(this)
+        val d = AlertDialog.Builder(this)
             .setTitle("Очистить историю?")
             .setMessage("Все сообщения этого чата будут удалены.")
             .setPositiveButton("Очистить") { _, _ ->
@@ -353,7 +427,8 @@ class MainActivity : AppCompatActivity() {
                 saveHistory()
             }
             .setNegativeButton("Отмена", null)
-            .show()
+            .create()
+        showStyled(d)
     }
 
     private fun sendCurrent() {
@@ -567,7 +642,7 @@ class MainActivity : AppCompatActivity() {
         etSystem.setText(settings.systemPrompt)
         val oldCtx = settings.contextLength
 
-        AlertDialog.Builder(this)
+        val dlg = AlertDialog.Builder(this)
             .setTitle("Настройки Котика")
             .setView(view)
             .setPositiveButton("Сохранить") { _, _ ->
@@ -586,7 +661,8 @@ class MainActivity : AppCompatActivity() {
                 toast("Настройки сброшены")
             }
             .setNegativeButton("Отмена", null)
-            .show()
+            .create()
+        showStyled(dlg)
     }
 
     private fun copyText(text: String) {

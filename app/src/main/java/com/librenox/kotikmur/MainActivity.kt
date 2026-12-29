@@ -42,7 +42,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         // Откуда приложение предлагает скачать модель (пользователь скачивает в браузере и добавляет из файла).
-        private const val MODEL_URL = "https://librenox.com/assets/mur-150m-q4_k_m.gguf"
+        private const val MODEL_URL = "https://github.com/" // TODO: ссылка на релиз GitHub с mur-150m-q4_k_m.gguf
     }
 
     private lateinit var tvStatus: TextView

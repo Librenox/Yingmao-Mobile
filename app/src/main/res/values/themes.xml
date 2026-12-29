@@ -1,9 +1,12 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <style name="Theme.KotikMur" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.KotikMur" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">@color/kotik_primary</item>
-        <item name="colorOnPrimary">@color/white</item>
-        <item name="android:statusBarColor">@color/kotik_bg</item>
+        <item name="colorOnPrimary">#08130F</item>
+        <item name="colorSurface">@color/kotik_surface</item>
+        <item name="colorOnSurface">@color/kotik_text</item>
+        <item name="android:windowBackground">@color/kotik_bg</item>
+        <item name="android:statusBarColor">@color/kotik_primary_dark</item>
         <item name="android:navigationBarColor">@color/kotik_bg</item>
-        <item name="android:windowLightStatusBar" tools:targetApi="m">true</item>
+        <item name="android:windowLightStatusBar" tools:targetApi="m">false</item>
     </style>
 </resources>

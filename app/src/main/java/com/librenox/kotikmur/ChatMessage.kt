@@ -2,6 +2,6 @@ package com.librenox.kotikmur
 
 data class ChatMessage(
     val role: String,
-    val text: String,
+    var text: String,
     val time: Long = System.currentTimeMillis()
 )

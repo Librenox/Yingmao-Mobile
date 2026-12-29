@@ -16,7 +16,7 @@
             android:id="@+id/tvMessage"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textColor="#1C2B25"
+            android:textColor="@color/kotik_text"
             android:textSize="15sp"
             android:lineSpacingExtra="2dp"
             android:textIsSelectable="false" />
@@ -27,7 +27,7 @@
             android:layout_height="wrap_content"
             android:layout_gravity="end"
             android:layout_marginTop="3dp"
-            android:textColor="#8A9A93"
+            android:textColor="@color/kotik_muted"
             android:textSize="10sp" />
     </LinearLayout>
 </FrameLayout>

@@ -50,6 +50,24 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
+        android:text="Контекст модели (256–4096 токенов; применится после перезагрузки модели)"
+        android:textColor="@color/kotik_text"
+        android:textSize="14sp" />
+
+    <EditText
+        android:id="@+id/etCtxLen"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:inputType="number"
+        android:textColor="@color/kotik_text"
+        android:textColorHint="@color/kotik_muted"
+        android:maxLength="4"
+        android:textSize="16sp" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
         android:text="Системный промпт (кто такой Котик)"
         android:textColor="@color/kotik_text"
         android:textSize="14sp" />

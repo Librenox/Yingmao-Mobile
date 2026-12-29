@@ -6,8 +6,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.Button
@@ -38,6 +40,11 @@ import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        // Откуда приложение предлагает скачать модель (пользователь скачивает в браузере и добавляет из файла).
+        private const val MODEL_URL = "https://librenox.com/assets/models/mur-150m-q4_k_m.gguf"
+    }
+
     private lateinit var tvStatus: TextView
     private lateinit var etInput: EditText
     private lateinit var btnSend: Button
@@ -52,6 +59,7 @@ class MainActivity : AppCompatActivity() {
     private var handle: Long = 0L
     private var modelReady = false
     private var busy = false
+    private var loadingModel = false
     private var speech: SpeechInput? = null
     private var listening = false
     private var wiki: WikiSearch? = null
@@ -66,6 +74,12 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) startListening() else toast("Нужен доступ к микрофону")
+    }
+
+    private val requestModelFile = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) importModel(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -105,8 +119,188 @@ class MainActivity : AppCompatActivity() {
         loadHistory()
         btnSend.isEnabled = false
         btnMic.isEnabled = false
+        tvStatus.text = getString(R.string.no_model)
 
-        prepare()
+        prepareAux()
+        initModel()
+    }
+
+    private fun modelsDir(): File {
+        val d = File(filesDir, "models")
+        if (!d.exists()) d.mkdirs()
+        return d
+    }
+
+    private fun listModels(): List<File> =
+        modelsDir().listFiles { f -> f.isFile && f.name.endsWith(".gguf", ignoreCase = true) }
+            ?.sortedBy { it.name.lowercase() } ?: emptyList()
+
+    private fun prepareAux() {
+        // Копируем Vosk и Википедию из assets (модель НЕ вшита в APK).
+        uiScope.launch(Dispatchers.IO) {
+            try {
+                val voskDir = File(filesDir, "vosk-model-small-ru-0.22")
+                if (!voskDir.exists()) copyAssetDir("vosk-model-small-ru-0.22", voskDir)
+                val wikiFile = File(filesDir, "wiki_ru.sqlite")
+                if (!wikiFile.exists() && assets.list("")?.contains("wiki_ru.sqlite") == true) {
+                    copyAssetFile("wiki_ru.sqlite", wikiFile)
+                }
+            } catch (_: Throwable) {
+            }
+            try {
+                if (wiki == null) {
+                    val wikiFile = File(filesDir, "wiki_ru.sqlite")
+                    if (wikiFile.exists()) {
+                        val w = WikiSearch(wikiFile)
+                        w.open()
+                        if (w.isReady()) {
+                            uiScope.launch(Dispatchers.Main) { wiki = w }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+            try {
+                val voskDir = File(filesDir, "vosk-model-small-ru-0.22")
+                val v = VoskSpeechInput(voskDir)
+                v.init()
+                uiScope.launch(Dispatchers.Main) { speech = v }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun initModel() {
+        val sel = settings.selectedModel
+        val f = if (sel.isNotEmpty()) File(modelsDir(), sel) else null
+        if (f != null && f.exists() && f.length() > 0) {
+            loadModel(f)
+        } else {
+            tvStatus.text = getString(R.string.no_model)
+            if (listModels().isEmpty()) {
+                showModelsDialog()
+            }
+        }
+    }
+
+    private fun loadModel(file: File) {
+        if (busy || loadingModel) return
+        loadingModel = true
+        modelReady = false
+        btnSend.isEnabled = false
+        btnMic.isEnabled = false
+        tvStatus.text = "Загрузка модели ${file.name}…"
+        uiScope.launch {
+            val h = withContext(Dispatchers.Default) {
+                try {
+                    if (handle != 0L) {
+                        LlamaBridge.free(handle)
+                        handle = 0L
+                    }
+                    val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+                    LlamaBridge.load(file.absolutePath, threads, settings.contextLength)
+                } catch (t: Throwable) {
+                    t.printStackTrace()
+                    0L
+                }
+            }
+            loadingModel = false
+            if (h != 0L) {
+                handle = h
+                modelReady = true
+                settings.selectedModel = file.name
+                btnSend.isEnabled = true
+                btnMic.isEnabled = true
+                tvStatus.text = getString(R.string.model_ready)
+            } else {
+                tvStatus.text = getString(R.string.model_error, "не удалось загрузить ${file.name}")
+                toast("Модель не загрузилась (повреждённый файл или мало памяти)")
+            }
+        }
+    }
+
+    private fun importModel(uri: Uri) {
+        if (busy || loadingModel) return
+        loadingModel = true
+        tvStatus.text = "Копирую модель…"
+        uiScope.launch {
+            val file = withContext(Dispatchers.IO) {
+                try {
+                    var name = "model.gguf"
+                    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) {
+                                val n = c.getString(idx)
+                                if (!n.isNullOrBlank()) name = n
+                            }
+                        }
+                    }
+                    name = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    if (!name.endsWith(".gguf", ignoreCase = true)) name += ".gguf"
+                    var dst = File(modelsDir(), name)
+                    var k = 1
+                    while (dst.exists()) {
+                        dst = File(modelsDir(), name.removeSuffix(".gguf") + "_$k.gguf")
+                        k++
+                    }
+                    val tmp = File(dst.absolutePath + ".part")
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(tmp).use { output ->
+                            val buf = ByteArray(1 shl 20)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                output.write(buf, 0, n)
+                            }
+                        }
+                    } ?: throw RuntimeException("не удалось открыть файл")
+                    tmp.renameTo(dst)
+                    dst
+                } catch (t: Throwable) {
+                    tvStatus.post { tvStatus.text = getString(R.string.model_error, t.message ?: "ошибка импорта") }
+                    null
+                }
+            }
+            loadingModel = false
+            if (file != null && file.exists()) {
+                toast("Модель добавлена: ${file.name}")
+                loadModel(file)
+            }
+        }
+    }
+
+    private fun showModelsDialog() {
+        val models = listModels()
+        val names = models.map { it.name }.toTypedArray()
+        val sel = settings.selectedModel
+        val checked = names.indexOfFirst { it == sel }
+
+        val b = AlertDialog.Builder(this).setTitle(getString(R.string.models))
+        if (names.isEmpty()) {
+            b.setMessage(getString(R.string.no_models_yet))
+        } else {
+            b.setSingleChoiceItems(names, checked) { d, which ->
+                d.dismiss()
+                loadModel(models[which])
+            }
+        }
+        b.setPositiveButton(R.string.add_model_file) { _, _ ->
+            try {
+                requestModelFile.launch(arrayOf("*/*"))
+            } catch (t: Throwable) {
+                toast("Не удалось открыть выбор файла")
+            }
+        }
+        b.setNeutralButton(R.string.download_model) { _, _ ->
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(MODEL_URL)))
+            } catch (t: Throwable) {
+                toast("Не удалось открыть браузер")
+            }
+        }
+        b.setNegativeButton("Закрыть", null)
+        b.show()
     }
 
     private fun showMenu(anchor: View) {
@@ -115,6 +309,7 @@ class MainActivity : AppCompatActivity() {
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.action_new_chat -> { newChat(); true }
+                R.id.action_models -> { showModelsDialog(); true }
                 R.id.action_settings -> { showSettings(); true }
                 R.id.action_policy -> {
                     startActivity(Intent(this, PolicyActivity::class.java)); true
@@ -132,10 +327,11 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Котик Мур")
             .setMessage(
                 "Офлайн-ИИ-ассистент от Librenox.\n\n" +
-                    "Версия: 0.4.0\n" +
-                    "Модель: Mur-150M (Q4_K_M), архитектура Mur (GLA + GQA + PLE)\n" +
+                    "Версия: 0.5.0\n" +
+                    "Модели: пользовательские GGUF (архитектура Mur), добавляются вручную; в APK не вшиты\n" +
                     "Голос: Vosk RU (временно, до Mur-ASR)\n" +
-                    "Справка: офлайн-Википедия (18 000 статей, CC BY-SA 4.0)\n\n" +
+                    "Справка: офлайн-Википедия (18 000 статей, CC BY-SA 4.0)\n" +
+                    "Контекст: ${settings.contextLength} токенов\n\n" +
                     "Всё работает на устройстве, без интернета."
             )
             .setPositiveButton("Ок", null)
@@ -160,66 +356,14 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun prepare() {
-        uiScope.launch {
-            try {
-                tvStatus.text = getString(R.string.model_loading)
-                val modelFile = withContext(Dispatchers.IO) {
-                    val voskDir = File(filesDir, "vosk-model-small-ru-0.22")
-                    if (!voskDir.exists()) {
-                        copyAssetDir("vosk-model-small-ru-0.22", voskDir)
-                    }
-                    val modelsDir = File(filesDir, "models")
-                    val gguf = File(modelsDir, "mur-150m-q4_k_m.gguf")
-                    if (!gguf.exists()) {
-                        copyAssetFile("models/mur-150m-q4_k_m.gguf", gguf)
-                    }
-                    val wikiFile = File(filesDir, "wiki_ru.sqlite")
-                    if (!wikiFile.exists() && assets.list("")?.contains("wiki_ru.sqlite") == true) {
-                        copyAssetFile("wiki_ru.sqlite", wikiFile)
-                    }
-                    gguf
-                }
-
-                try {
-                    val wikiFile = File(filesDir, "wiki_ru.sqlite")
-                    if (wikiFile.exists()) {
-                        val w = WikiSearch(wikiFile)
-                        w.open()
-                        if (w.isReady()) wiki = w
-                    }
-                } catch (_: Throwable) {
-                }
-
-                val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-                val h = withContext(Dispatchers.Default) {
-                    LlamaBridge.load(modelFile.absolutePath, threads, 1024)
-                }
-                if (h == 0L) throw RuntimeException("не удалось загрузить модель")
-                handle = h
-                modelReady = true
-                btnSend.isEnabled = true
-                btnMic.isEnabled = true
-                tvStatus.text = getString(R.string.model_ready)
-
-                uiScope.launch(Dispatchers.IO) {
-                    try {
-                        val voskDir = File(filesDir, "vosk-model-small-ru-0.22")
-                        val v = VoskSpeechInput(voskDir)
-                        v.init()
-                        speech = v
-                    } catch (_: Throwable) {
-                    }
-                }
-            } catch (t: Throwable) {
-                tvStatus.text = getString(R.string.model_error, t.message ?: "неизвестно")
-            }
-        }
-    }
-
     private fun sendCurrent() {
         val text = etInput.text.toString().trim()
-        if (text.isEmpty() || !modelReady || busy) return
+        if (!modelReady) {
+            toast("Сначала добавьте модель: меню → Модели")
+            showModelsDialog()
+            return
+        }
+        if (text.isEmpty() || busy) return
         if (listening) stopListeningUi()
 
         etInput.setText("")
@@ -324,11 +468,10 @@ class MainActivity : AppCompatActivity() {
             repeatPenalty = 1.1f,
             callback = cb
         )
-        // Финальное обновление текста, если последний фрагмент не успел отрисоваться.
         val finalSnapshot = sb.toString()
         if (finalSnapshot.isNotEmpty()) {
             uiScope.launch {
-                if (msgIdx < history.size && !busy.not() && history[msgIdx].text != finalSnapshot) {
+                if (msgIdx < history.size && busy && history[msgIdx].text != finalSnapshot) {
                     history[msgIdx].text = finalSnapshot
                     adapter.notifyItemChanged(msgIdx)
                 }
@@ -370,8 +513,9 @@ class MainActivity : AppCompatActivity() {
 
         var chars = sb.length
         val recent = mutableListOf<ChatMessage>()
+        val ctxBudget = minOf(2600, settings.contextLength * 3)
         for (m in history.asReversed()) {
-            if (recent.size >= 8 || chars + m.text.length > 2600) break
+            if (recent.size >= 8 || chars + m.text.length > ctxBudget) break
             recent.add(m)
             chars += m.text.length + 30
         }
@@ -392,7 +536,8 @@ class MainActivity : AppCompatActivity() {
         adapter.notifyDataSetChanged()
         addGreeting()
         saveHistory()
-        tvStatus.text = getString(R.string.model_ready)
+        if (modelReady) tvStatus.text = getString(R.string.model_ready)
+        else tvStatus.text = getString(R.string.no_model)
     }
 
     private fun addGreeting() {
@@ -404,6 +549,7 @@ class MainActivity : AppCompatActivity() {
         val tvTempValue = view.findViewById<TextView>(R.id.tvTempValue)
         val sbTemp = view.findViewById<SeekBar>(R.id.sbTemp)
         val etMaxTokens = view.findViewById<EditText>(R.id.etMaxTokens)
+        val etCtxLen = view.findViewById<EditText>(R.id.etCtxLen)
         val etSystem = view.findViewById<EditText>(R.id.etSystemPrompt)
 
         val tempProgress = ((settings.temperature - 0.1f) * 100f).toInt().coerceIn(0, 140)
@@ -417,7 +563,9 @@ class MainActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
         etMaxTokens.setText(settings.maxTokens.toString())
+        etCtxLen.setText(settings.contextLength.toString())
         etSystem.setText(settings.systemPrompt)
+        val oldCtx = settings.contextLength
 
         AlertDialog.Builder(this)
             .setTitle("Настройки Котика")
@@ -425,8 +573,13 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Сохранить") { _, _ ->
                 settings.temperature = 0.1f + sbTemp.progress / 100f
                 settings.maxTokens = etMaxTokens.text.toString().toIntOrNull()?.coerceIn(32, 512) ?: 160
+                settings.contextLength = etCtxLen.text.toString().toIntOrNull()?.coerceIn(256, 4096) ?: 1024
                 settings.systemPrompt = etSystem.text.toString().trim().ifEmpty { AppSettings.DEFAULT_SYSTEM_PROMPT }
                 toast("Сохранено")
+                if (settings.contextLength != oldCtx && modelReady) {
+                    val f = File(modelsDir(), settings.selectedModel)
+                    if (f.exists()) loadModel(f)
+                }
             }
             .setNeutralButton("Сбросить") { _, _ ->
                 settings.reset()

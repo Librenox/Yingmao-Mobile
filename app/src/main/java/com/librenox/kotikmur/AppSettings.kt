@@ -18,6 +18,16 @@ class AppSettings(context: Context) {
         get() = prefs.getFloat("top_p", 0.9f)
         set(v) = prefs.edit().putFloat("top_p", v.coerceIn(0.1f, 1.0f)).apply()
 
+    /** Имя файла выбранной модели в filesDir/models (пусто — модель не выбрана). */
+    var selectedModel: String
+        get() = prefs.getString("selected_model", "") ?: ""
+        set(v) = prefs.edit().putString("selected_model", v).apply()
+
+    /** Размер контекста (токенов). Применяется при загрузке модели. */
+    var contextLength: Int
+        get() = prefs.getInt("context_length", 1024)
+        set(v) = prefs.edit().putInt("context_length", v.coerceIn(256, 4096)).apply()
+
     var systemPrompt: String
         get() {
             val v = prefs.getString("system_prompt", DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT

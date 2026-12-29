@@ -42,7 +42,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         // Откуда приложение предлагает скачать модель (пользователь скачивает в браузере и добавляет из файла).
-        private const val MODEL_URL = "https://librenox.com/assets/models/mur-150m-q4_k_m.gguf"
+        private const val MODEL_URL = "https://librenox.com/assets/mur-150m-q4_k_m.gguf"
     }
 
     private lateinit var tvStatus: TextView
@@ -327,7 +327,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Котик Мур")
             .setMessage(
                 "Офлайн-ИИ-ассистент от Librenox.\n\n" +
-                    "Версия: 0.5.0\n" +
+                    "Версия: 0.0.1\n" +
                     "Модели: пользовательские GGUF (архитектура Mur), добавляются вручную; в APK не вшиты\n" +
                     "Голос: Vosk RU (временно, до Mur-ASR)\n" +
                     "Справка: офлайн-Википедия (18 000 статей, CC BY-SA 4.0)\n" +

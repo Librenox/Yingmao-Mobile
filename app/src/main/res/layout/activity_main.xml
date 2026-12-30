@@ -66,6 +66,19 @@
             android:padding="10dp"
             android:scrollbars="none" />
 
+        <TextView
+            android:id="@+id/tvCtx"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="2dp"
+            android:background="@color/kotik_surface"
+            android:text="Контекст: 0%"
+            android:textColor="@color/kotik_muted"
+            android:textSize="11sp" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -74,6 +87,15 @@
             android:padding="8dp"
             android:background="@color/kotik_surface"
             android:elevation="6dp">
+
+            <ImageButton
+                android:id="@+id/btnAttach"
+                android:layout_width="44dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Прикрепить файл"
+                android:src="@android:drawable/ic_input_add"
+                android:tint="@color/kotik_primary" />
 
             <ImageButton
                 android:id="@+id/btnMic"
@@ -196,6 +218,24 @@
                         android:textColor="@color/kotik_text"
                         android:textSize="16sp" />
                 </LinearLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:paddingStart="20dp"
+                    android:paddingEnd="20dp"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="2dp"
+                    android:text="Чаты"
+                    android:textColor="@color/kotik_muted"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:id="@+id/drawerChats"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingBottom="4dp" />
 
                 <LinearLayout
                     android:id="@+id/drawerModels"

@@ -12,8 +12,8 @@ android {
         applicationId = "com.librenox.kotikmur"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.0.1"
+        versionCode = 7
+        versionName = "0.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -21,17 +21,7 @@ android {
         externalNativeBuild {
             cmake {
                 arguments += listOf(
-                    "-DANDROID_STL=c++_shared",
-                    "-DLLAMA_BUILD_TESTS=OFF",
-                    "-DLLAMA_BUILD_TOOLS=OFF",
-                    "-DLLAMA_BUILD_EXAMPLES=OFF",
-                    "-DLLAMA_BUILD_SERVER=OFF",
-                    "-DLLAMA_BUILD_APP=OFF",
-                    "-DLLAMA_BUILD_COMMON=OFF",
-                    "-DLLAMA_OPENSSL=OFF",
-                    "-DGGML_NATIVE=OFF",
-                    "-DGGML_OPENMP=OFF",
-                    "-DBUILD_SHARED_LIBS=OFF"
+                    "-DANDROID_STL=c++_shared"
                 )
                 cppFlags += listOf("-O3", "-fexceptions", "-frtti")
             }
@@ -65,7 +55,7 @@ android {
         }
     }
     androidResources {
-        noCompress += listOf("gguf", "sqlite")
+        noCompress += listOf("gguf", "mur", "sqlite")
     }
 }
 

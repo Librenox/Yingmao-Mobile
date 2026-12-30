@@ -32,6 +32,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -46,18 +47,37 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         // Откуда приложение предлагает скачать модель (пользователь скачивает в браузере и добавляет из файла).
-        private const val MODEL_URL = "https://github.com/" // TODO: ссылка на релиз GitHub с mur-150m-q4_k_m.gguf
+        private const val MODEL_URL = "https://github.com/" // TODO: ссылка на релиз GitHub с моделью .mur
     }
 
     private lateinit var tvStatus: TextView
+    private lateinit var tvCtx: TextView
     private lateinit var etInput: EditText
     private lateinit var btnSend: Button
     private lateinit var btnMic: ImageButton
+    private lateinit var btnAttach: ImageButton
     private lateinit var rv: RecyclerView
     private lateinit var adapter: ChatAdapter
     private lateinit var settings: AppSettings
 
     private val history = mutableListOf<ChatMessage>()
+
+    private data class ChatSession(
+        val id: String,
+        var title: String,
+        var updated: Long,
+        var summary: String,
+        val messages: MutableList<ChatMessage>
+    )
+    private val chats = mutableListOf<ChatSession>()
+    private var currentChatId: String = ""
+    private lateinit var drawerChats: LinearLayout
+
+    private fun currentChat(): ChatSession? = chats.firstOrNull { it.id == currentChatId }
+
+    private var currentSummary: String
+        get() = currentChat()?.summary ?: ""
+        set(v) { currentChat()?.summary = v }
     private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     private var handle: Long = 0L
@@ -66,6 +86,7 @@ class MainActivity : AppCompatActivity() {
     private var loadingModel = false
     private var speech: SpeechInput? = null
     private var listening = false
+    private val voiceCommitted = StringBuilder()
     private var wiki: WikiSearch? = null
 
     // Боковое меню (выезжает слева по нажатию на три точки)
@@ -75,6 +96,11 @@ class MainActivity : AppCompatActivity() {
 
     // Состояние потоковой генерации
     private var genTokens = 0
+    @Volatile private var genPhase = 0          // 0 — нет, 1 — читает промпт, 2 — печатает
+    @Volatile private var genPrefillDone = 0
+    @Volatile private var genPrefillTotal = 0
+    @Volatile private var genPrefillStartMs = 0L
+    @Volatile private var genDecodeStartMs = 0L
     private var genStartMs = 0L
     private var genLastUi = 0L
     private var cancelRequested = false
@@ -89,6 +115,12 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) importModel(uri)
+    }
+
+    private val requestAttach = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) handleAttach(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -119,9 +151,11 @@ class MainActivity : AppCompatActivity() {
         settings = AppSettings(this)
 
         tvStatus = findViewById(R.id.tvStatus)
+        tvCtx = findViewById(R.id.tvCtx)
         etInput = findViewById(R.id.etInput)
         btnSend = findViewById(R.id.btnSend)
         btnMic = findViewById(R.id.btnMic)
+        btnAttach = findViewById(R.id.btnAttach)
         rv = findViewById(R.id.rvMessages)
 
         rv.layoutManager = LinearLayoutManager(this)
@@ -130,6 +164,14 @@ class MainActivity : AppCompatActivity() {
 
         btnSend.setOnClickListener {
             if (busy) stopGeneration() else sendCurrent()
+        }
+        btnAttach.setOnClickListener {
+            if (busy) return@setOnClickListener
+            try {
+                requestAttach.launch(arrayOf("text/*", "image/*"))
+            } catch (t: Throwable) {
+                toast("Не удалось открыть выбор файла")
+            }
         }
         btnMic.setOnClickListener { onMicClick() }
 
@@ -163,7 +205,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun listModels(): List<File> =
-        modelsDir().listFiles { f -> f.isFile && f.name.endsWith(".gguf", ignoreCase = true) }
+        modelsDir().listFiles { f -> f.isFile && f.name.endsWith(".mur", ignoreCase = true) }
             ?.sortedBy { it.name.lowercase() } ?: emptyList()
 
     private fun prepareAux() {
@@ -225,11 +267,11 @@ class MainActivity : AppCompatActivity() {
             val h = withContext(Dispatchers.Default) {
                 try {
                     if (handle != 0L) {
-                        LlamaBridge.free(handle)
+                        MurBridge.free(handle)
                         handle = 0L
                     }
                     val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-                    LlamaBridge.load(file.absolutePath, threads, settings.contextLength)
+                    MurBridge.load(file.absolutePath, threads, settings.contextLength)
                 } catch (t: Throwable) {
                     t.printStackTrace()
                     0L
@@ -243,6 +285,7 @@ class MainActivity : AppCompatActivity() {
                 btnSend.isEnabled = true
                 btnMic.isEnabled = true
                 tvStatus.text = getString(R.string.model_ready)
+                updateContextBar()
             } else {
                 tvStatus.text = getString(R.string.model_error, "не удалось загрузить ${file.name}")
                 toast("Модель не загрузилась (повреждённый файл или мало памяти)")
@@ -257,7 +300,7 @@ class MainActivity : AppCompatActivity() {
         uiScope.launch {
             val file = withContext(Dispatchers.IO) {
                 try {
-                    var name = "model.gguf"
+                    var name = "model.mur"
                     contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                         if (c.moveToFirst()) {
                             val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -268,11 +311,11 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     name = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                    if (!name.endsWith(".gguf", ignoreCase = true)) name += ".gguf"
+                    if (!name.endsWith(".mur", ignoreCase = true)) name += ".mur"
                     var dst = File(modelsDir(), name)
                     var k = 1
                     while (dst.exists()) {
-                        dst = File(modelsDir(), name.removeSuffix(".gguf") + "_$k.gguf")
+                        dst = File(modelsDir(), name.removeSuffix(".mur") + "_$k.mur")
                         k++
                     }
                     val tmp = File(dst.absolutePath + ".part")
@@ -337,6 +380,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupDrawer() {
         drawerScrim = findViewById(R.id.drawerScrim)
         drawerPanel = findViewById(R.id.drawerPanel)
+        drawerChats = findViewById(R.id.drawerChats)
         drawerScrim.setOnClickListener { closeDrawer() }
 
         findViewById<View>(R.id.drawerNewChat).setOnClickListener {
@@ -369,6 +413,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openDrawer() {
         if (drawerOpen) return
+        updateChatList()
         drawerOpen = true
         val w = drawerWidthPx()
         drawerPanel.visibility = View.VISIBLE
@@ -397,12 +442,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAbout() {
         val d = AlertDialog.Builder(this)
-            .setTitle("Yingmao")
+            .setTitle("Теневой кот Мобайл")
             .setMessage(
                 "Офлайн-ИИ-ассистент от Librenox.\n\n" +
-                    "Версия: 0.0.1\n" +
-                    "Модели: пользовательские GGUF (архитектура Mur), добавляются вручную; в APK не вшиты\n" +
-                    "Голос: Vosk RU (временно, до Mur-ASR)\n" +
+                    "Версия: 0.1.0\n" +
+                    "Модели: Котик Мур (.mur), движок Yingmao («Теневой кот»), добавляются вручную; в APK не вшиты\n" +
+                    "Голос: Vosk RU (временно, до Котик Мур-ASR)\n" +
                     "Справка: офлайн-Википедия (18 000 статей, CC BY-SA 4.0)\n" +
                     "Контекст: ${settings.contextLength} токенов\n\n" +
                     "Всё работает на устройстве, без интернета."
@@ -425,6 +470,7 @@ class MainActivity : AppCompatActivity() {
                 adapter.notifyDataSetChanged()
                 addGreeting()
                 saveHistory()
+                updateChatList()
             }
             .setNegativeButton("Отмена", null)
             .create()
@@ -444,7 +490,6 @@ class MainActivity : AppCompatActivity() {
         etInput.setText("")
         addMessage(ChatMessage("user", text))
         saveHistory()
-        val prompt = buildPrompt()
         addMessage(ChatMessage("assistant", "…"))
         val msgIdx = history.size - 1
 
@@ -453,10 +498,12 @@ class MainActivity : AppCompatActivity() {
         genStartMs = SystemClock.elapsedRealtime()
         cancelRequested = false
         setBusy(true)
+        tvStatus.text = "Читает запрос…"
 
         uiScope.launch {
             var reply = ""
             try {
+                val prompt = withContext(Dispatchers.Default) { preparePromptWithCompaction() }
                 reply = generateInto(msgIdx, prompt).trim()
             } catch (t: Throwable) {
                 reply = "Ошибка: ${t.message}"
@@ -490,7 +537,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val elapsed = ((SystemClock.elapsedRealtime() - genStartMs) / 1000f).coerceAtLeast(0.01f)
+            val totalElapsed = ((SystemClock.elapsedRealtime() - genStartMs) / 1000f).coerceAtLeast(0.01f)
+            val decodeStart = if (genDecodeStartMs > 0L) genDecodeStartMs else genStartMs
+            val elapsed = ((SystemClock.elapsedRealtime() - decodeStart) / 1000f).coerceAtLeast(0.01f)
             val finalText = when {
                 reply.isNotEmpty() -> reply
                 cancelRequested -> "(остановлено)"
@@ -503,6 +552,7 @@ class MainActivity : AppCompatActivity() {
             }
             saveHistory()
             setBusy(false)
+            updateContextBar()
             val speed = genTokens / elapsed
             tvStatus.text = String.format(
                 Locale.US, "%s • %d ток • %.1f с • %.1f ток/с",
@@ -514,27 +564,63 @@ class MainActivity : AppCompatActivity() {
     /** Стриминг генерации в сообщение msgIdx; возвращает полный текст. */
     private suspend fun generateInto(msgIdx: Int, prompt: String): String = withContext(Dispatchers.Default) {
         val sb = StringBuilder()
-        val cb = object : LlamaBridge.TokenCallback {
+        genPhase = 1
+        genPrefillDone = 0
+        genPrefillTotal = countTokens(prompt)
+        genPrefillStartMs = SystemClock.elapsedRealtime()
+        genDecodeStartMs = 0L
+
+        // Живой статус: таймер тикает сам, чтобы было видно, что модель не зависла.
+        val ticker = uiScope.launch {
+            while (genPhase != 0) {
+                val now = SystemClock.elapsedRealtime()
+                val text = if (genPhase == 1) {
+                    val el = ((now - genPrefillStartMs) / 1000f).coerceAtLeast(0.01f)
+                    val sp = if (genPrefillDone > 0) genPrefillDone / el else 0f
+                    String.format(Locale.US, "Читает запрос… %d/%d ток • %.1f с • %.1f ток/с",
+                        genPrefillDone, genPrefillTotal, el, sp)
+                } else {
+                    val el = ((now - genDecodeStartMs) / 1000f).coerceAtLeast(0.01f)
+                    String.format(Locale.US, "Печатает… %d ток • %.1f с • %.1f ток/с",
+                        genTokens, el, genTokens / el)
+                }
+                tvStatus.text = text
+                delay(350)
+            }
+        }
+
+        val cb = object : MurBridge.TokenCallback {
+            override fun onPrefill(done: Int, total: Int) {
+                genPrefillDone = done
+                genPrefillTotal = total
+            }
+
             override fun onToken(piece: String) {
+                val now0 = SystemClock.elapsedRealtime()
+                if (genPhase == 1) {
+                    genPhase = 2
+                    genDecodeStartMs = now0
+                }
                 sb.append(piece)
                 genTokens++
                 val now = SystemClock.elapsedRealtime()
                 if (now - genLastUi >= 70 || piece.contains("\n")) {
                     genLastUi = now
                     val snapshot = sb.toString()
-                    val el = (now - genStartMs) / 1000f
+                    val el = ((now - genDecodeStartMs) / 1000f).coerceAtLeast(0.01f)
                     uiScope.launch {
                         if (msgIdx < history.size) {
                             history[msgIdx].text = snapshot
                             adapter.notifyItemChanged(msgIdx)
                             rv.scrollToPosition(history.size - 1)
                         }
-                        tvStatus.text = String.format(Locale.US, "Печатает… %d ток • %.1f с", genTokens, el)
+                        tvStatus.text = String.format(Locale.US, "Печатает… %d ток • %.1f с • %.1f ток/с",
+                            genTokens, el, genTokens / el)
                     }
                 }
             }
         }
-        val out = LlamaBridge.generateStream(
+        val out = MurBridge.generateStream(
             handle, prompt,
             maxTokens = settings.maxTokens,
             temp = settings.temperature,
@@ -543,6 +629,8 @@ class MainActivity : AppCompatActivity() {
             repeatPenalty = 1.1f,
             callback = cb
         )
+        genPhase = 0
+        ticker.cancel()
         val finalSnapshot = sb.toString()
         if (finalSnapshot.isNotEmpty()) {
             uiScope.launch {
@@ -558,7 +646,7 @@ class MainActivity : AppCompatActivity() {
     private fun stopGeneration() {
         if (!busy) return
         cancelRequested = true
-        LlamaBridge.cancel(handle)
+        MurBridge.cancel(handle)
         tvStatus.text = "Останавливаю…"
     }
 
@@ -580,19 +668,43 @@ class MainActivity : AppCompatActivity() {
         if (value) tvStatus.text = getString(R.string.thinking)
     }
 
+    private fun countTokens(text: String): Int =
+        if (handle == 0L) text.length / 3 else MurBridge.countTokens(handle, text)
+
+    private fun promptTokens(prompt: String): Int = countTokens(prompt)
+
+    /** Показывает, сколько контекста занято (в процентах и токенах). */
+    private fun updateContextBar(tokens: Int = -1) {
+        if (!::tvCtx.isInitialized) return
+        val ctx = settings.contextLength.coerceAtLeast(1)
+        val t = if (tokens >= 0) tokens else countTokens(buildPrompt())
+        val pct = ((t * 100f) / ctx).toInt().coerceIn(0, 100)
+        tvCtx.text = String.format(Locale.US, "Контекст: %d%% (%d / %d ток)", pct, t, ctx)
+    }
+
+    /** Промпт: системный промпт + резюме старой части диалога + столько последних сообщений, сколько влезает в контекст. */
     private fun buildPrompt(): String {
         val sb = StringBuilder()
         sb.append("<|im_start|>system\n")
             .append(settings.systemPrompt)
             .append("<|im_end|>\n")
-
-        var chars = sb.length
+        val summary = currentSummary
+        if (summary.isNotBlank()) {
+            sb.append("<|im_start|>system\nКраткое содержание предыдущей части диалога: ")
+                .append(summary)
+                .append("<|im_end|>\n")
+        }
+        val maxPromptTokens = (settings.contextLength - settings.maxTokens - 16).coerceAtLeast(96)
+        var used = countTokens(sb.toString())
         val recent = mutableListOf<ChatMessage>()
-        val ctxBudget = minOf(2600, settings.contextLength * 3)
         for (m in history.asReversed()) {
-            if (recent.size >= 8 || chars + m.text.length > ctxBudget) break
+            if (m.text.isBlank() || m.text == "…") continue
+            val piece = "<|im_start|>${m.role}\n${m.text}<|im_end|>\n"
+            val n = countTokens(piece)
+            if (recent.isNotEmpty() && used + n > maxPromptTokens) break
             recent.add(m)
-            chars += m.text.length + 30
+            used += n
+            if (recent.size >= 24) break
         }
         for (m in recent.asReversed()) {
             sb.append("<|im_start|>").append(m.role).append("\n")
@@ -602,17 +714,136 @@ class MainActivity : AppCompatActivity() {
         return sb.toString()
     }
 
+    /** Сжатие контекста как в ИИ-ассистентах: модель пересказывает старую часть диалога, старая история заменяется резюме. */
+    private fun summarizeHistoryOld(): String {
+        val old = history.dropLast(3).filter { it.text.isNotBlank() && it.text != "…" }
+        if (old.isEmpty()) return ""
+        val maxBodyChars = ((settings.contextLength - settings.maxTokens - 160) * 2).coerceAtLeast(600)
+        val body = StringBuilder()
+        for (m in old) {
+            val who = if (m.role == "user") "Пользователь" else "Котик"
+            body.append(who).append(": ").append(m.text.trim().take(700)).append("\n")
+        }
+        var text = body.toString()
+        if (text.length > maxBodyChars) text = text.takeLast(maxBodyChars)
+        val p = StringBuilder()
+        p.append("<|im_start|>system\nТы — Котик Мур, дружелюбный русскоязычный ИИ-ассистент от Librenox. ")
+            .append("Сократи предыдущую часть диалога в краткое резюме на 3–6 предложений по-русски: ")
+            .append("главные факты, имена, числа, вопросы пользователя и выводы. Только резюме, без лишних слов.<|im_end|>\n")
+        if (currentSummary.isNotBlank()) {
+            p.append("<|im_start|>system\nПрежнее резюме: ").append(currentSummary).append("<|im_end|>\n")
+        }
+        p.append("<|im_start|>user\nДиалог для сокращения:\n").append(text).append("<|im_end|>\n")
+        p.append("<|im_start|>assistant\n")
+        return MurBridge.generate(
+            handle, p.toString(),
+            maxTokens = minOf(200, settings.maxTokens),
+            temp = 0.3f, topK = 20, topP = 0.9f, repeatPenalty = 1.1f
+        ).trim()
+    }
+
+    /** Перед отправкой: если контекст заполнен >75%, сжимаем старую часть истории. */
+    private fun preparePromptWithCompaction(): String {
+        val ctx = settings.contextLength
+        var prompt = buildPrompt()
+        var tokens = promptTokens(prompt)
+        val limit = (ctx * 0.75f).toInt()
+        if (tokens > limit && history.size > 4) {
+            uiScope.launch { tvStatus.text = "Сжимаю контекст…" }
+            val summary = summarizeHistoryOld()
+            if (summary.isNotBlank()) {
+                currentSummary = if (currentSummary.isBlank()) summary
+                    else (currentSummary + " " + summary).takeLast(1500)
+                // оставляем последние сообщения, которые влезают в ~40% контекста
+                val keep = mutableListOf<ChatMessage>()
+                var used = 0
+                val keepBudget = (ctx * 0.4f).toInt()
+                for (m in history.asReversed()) {
+                    if (m.text.isBlank() || m.text == "…") continue
+                    val n = countTokens(m.text) + 8
+                    if (keep.isNotEmpty() && used + n > keepBudget) break
+                    keep.add(m)
+                    used += n
+                    if (keep.size >= 6) break
+                }
+                val kept = keep.asReversed().toMutableList()
+                history.clear()
+                history.addAll(kept)
+                uiScope.launch {
+                    adapter.notifyDataSetChanged()
+                    saveHistory()
+                    rv.scrollToPosition(history.size - 1)
+                }
+            }
+            prompt = buildPrompt()
+            tokens = promptTokens(prompt)
+        }
+        val shown = tokens
+        uiScope.launch { updateContextBar(shown) }
+        return prompt
+    }
+
     private fun newChat() {
         if (busy) {
             toast("Котик ещё отвечает…")
             return
         }
+        saveHistory()
+        val s = ChatSession(java.util.UUID.randomUUID().toString(), "Новый чат", System.currentTimeMillis(), "", mutableListOf())
+        chats.add(0, s)
+        currentChatId = s.id
         history.clear()
         adapter.notifyDataSetChanged()
         addGreeting()
         saveHistory()
+        updateChatList()
+        updateContextBar()
         if (modelReady) tvStatus.text = getString(R.string.model_ready)
         else tvStatus.text = getString(R.string.no_model)
+    }
+
+    private fun switchChat(id: String) {
+        if (busy) {
+            toast("Котик ещё отвечает…")
+            return
+        }
+        if (id == currentChatId) return
+        saveHistory()
+        val s = chats.firstOrNull { it.id == id } ?: return
+        currentChatId = id
+        history.clear()
+        history.addAll(s.messages)
+        if (history.isEmpty()) addGreeting()
+        adapter.notifyDataSetChanged()
+        if (history.isNotEmpty()) rv.scrollToPosition(history.size - 1)
+        saveHistory()
+        updateChatList()
+        updateContextBar()
+    }
+
+    private fun updateChatList() {
+        if (!::drawerChats.isInitialized) return
+        drawerChats.removeAllViews()
+        val sorted = chats.sortedByDescending { it.updated }
+        for (s in sorted) {
+            val tv = TextView(this)
+            val title = if (s.title.isBlank()) "Новый чат" else s.title
+            tv.text = title
+            tv.textSize = 15f
+            tv.setPadding(54, 26, 20, 26)
+            tv.isSingleLine = true
+            tv.ellipsize = android.text.TextUtils.TruncateAt.END
+            tv.setTextColor(if (s.id == currentChatId) ContextCompat.getColor(this, R.color.kotik_primary) else ContextCompat.getColor(this, R.color.kotik_text))
+            if (s.id == currentChatId) tv.setTypeface(null, android.graphics.Typeface.BOLD)
+            val ta = android.util.TypedValue()
+            theme.resolveAttribute(android.R.attr.selectableItemBackground, ta, true)
+            tv.setBackgroundResource(ta.resourceId)
+            tv.setOnClickListener {
+                switchChat(s.id)
+                closeDrawer()
+            }
+            drawerChats.addView(tv)
+        }
     }
 
     private fun addGreeting() {
@@ -654,6 +885,8 @@ class MainActivity : AppCompatActivity() {
                 if (settings.contextLength != oldCtx && modelReady) {
                     val f = File(modelsDir(), settings.selectedModel)
                     if (f.exists()) loadModel(f)
+                } else {
+                    updateContextBar()
                 }
             }
             .setNeutralButton("Сбросить") { _, _ ->
@@ -671,48 +904,140 @@ class MainActivity : AppCompatActivity() {
         toast(getString(R.string.copied))
     }
 
-    private fun historyFile() = File(filesDir, "history.json")
+    private fun chatsFile() = File(filesDir, "chats.json")
 
     private fun loadHistory() {
+        chats.clear()
         try {
-            val f = historyFile()
+            val f = chatsFile()
             if (f.exists()) {
-                val arr = JSONArray(f.readText(Charsets.UTF_8))
+                val root = JSONObject(f.readText(Charsets.UTF_8))
+                val arr = root.optJSONArray("chats") ?: JSONArray()
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
-                    history.add(
-                        ChatMessage(
-                            role = o.optString("role", "user"),
-                            text = o.optString("text", ""),
-                            time = o.optLong("time", System.currentTimeMillis())
-                        )
-                    )
+                    val msgs = mutableListOf<ChatMessage>()
+                    val ma = o.optJSONArray("messages") ?: JSONArray()
+                    for (j in 0 until ma.length()) {
+                        val mo = ma.getJSONObject(j)
+                        msgs.add(ChatMessage(mo.optString("role", "user"), mo.optString("text", ""), mo.optLong("time", System.currentTimeMillis())))
+                    }
+                    chats.add(ChatSession(
+                        o.optString("id", java.util.UUID.randomUUID().toString()),
+                        o.optString("title", "Новый чат"),
+                        o.optLong("updated", 0L),
+                        o.optString("summary", ""),
+                        msgs
+                    ))
                 }
-                adapter.notifyDataSetChanged()
-                if (history.isNotEmpty()) rv.scrollToPosition(history.size - 1)
+                currentChatId = root.optString("current", chats.firstOrNull()?.id ?: "")
             }
         } catch (_: Throwable) {
         }
-        if (history.isEmpty()) {
-            addGreeting()
-            saveHistory()
+        // Миграция старого одиночного history.json
+        if (chats.isEmpty()) {
+            val msgs = mutableListOf<ChatMessage>()
+            try {
+                val old = File(filesDir, "history.json")
+                if (old.exists()) {
+                    val arr = JSONArray(old.readText(Charsets.UTF_8))
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        msgs.add(ChatMessage(o.optString("role", "user"), o.optString("text", ""), o.optLong("time", System.currentTimeMillis())))
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+            val s = ChatSession(java.util.UUID.randomUUID().toString(), "Новый чат", System.currentTimeMillis(), "", msgs)
+            chats.add(s)
+            currentChatId = s.id
         }
+        if (chats.none { it.id == currentChatId }) currentChatId = chats.first().id
+        val cur = currentChat()!!
+        history.clear()
+        history.addAll(cur.messages)
+        if (history.isEmpty()) addGreeting()
+        adapter.notifyDataSetChanged()
+        if (history.isNotEmpty()) rv.scrollToPosition(history.size - 1)
+        saveHistory()
+        updateChatList()
     }
 
     private fun saveHistory() {
         try {
-            val arr = JSONArray()
+            val cur = currentChat() ?: return
             val slice = if (history.size > 100) history.subList(history.size - 100, history.size) else history
-            for (m in slice) {
-                arr.put(
-                    JSONObject()
-                        .put("role", m.role)
-                        .put("text", m.text)
-                        .put("time", m.time)
-                )
+            cur.messages.clear()
+            cur.messages.addAll(slice)
+            if (cur.title.isBlank() || cur.title == "Новый чат") {
+                val firstUser = history.firstOrNull { it.role == "user" && it.text.isNotBlank() && it.text != "…" }
+                if (firstUser != null) cur.title = firstUser.text.trim().replace("\n", " ").take(30)
             }
-            historyFile().writeText(arr.toString(), Charsets.UTF_8)
+            cur.updated = System.currentTimeMillis()
+            val arr = JSONArray()
+            for (s in chats) {
+                val ma = JSONArray()
+                for (m in s.messages) {
+                    ma.put(JSONObject().put("role", m.role).put("text", m.text).put("time", m.time))
+                }
+                arr.put(JSONObject()
+                    .put("id", s.id)
+                    .put("title", s.title)
+                    .put("updated", s.updated)
+                    .put("summary", s.summary)
+                    .put("messages", ma))
+            }
+            val root = JSONObject().put("current", currentChatId).put("chats", arr)
+            chatsFile().writeText(root.toString(), Charsets.UTF_8)
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun handleAttach(uri: Uri) {
+        uiScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                try {
+                    var name = "file"
+                    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0)?.let { if (it.isNotBlank()) name = it }
+                    }
+                    val mime = contentResolver.getType(uri) ?: ""
+                    if (mime.startsWith("image/")) {
+                        val dir = File(filesDir, "attachments")
+                        dir.mkdirs()
+                        val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        val dst = File(dir, safe)
+                        contentResolver.openInputStream(uri)?.use { inp ->
+                            FileOutputStream(dst).use { out -> inp.copyTo(out) }
+                        }
+                        Triple("img", dst.absolutePath, name)
+                    } else {
+                        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                        val text = String(bytes, Charsets.UTF_8).trim()
+                        Triple("text", text, name)
+                    }
+                } catch (t: Throwable) {
+                    Triple("err", t.message ?: "ошибка", "")
+                }
+            }
+            when (res.first) {
+                "img" -> toast("Фото «${res.third}» сохранено, но модель пока не видит изображения — зрение подключим с VL.")
+                "text" -> {
+                    val text = res.second
+                    if (text.isBlank()) {
+                        toast("Файл пустой или не текст")
+                    } else {
+                        val limit = minOf(4000, settings.contextLength * 3)
+                        val body = if (text.length > limit) text.substring(0, limit) + "… (обрезано)" else text
+                        val prefix = "Содержимое файла ${res.third}:\n"
+                        val cur = etInput.text.toString().trim()
+                        val ins = "$prefix$body"
+                        etInput.setText(if (cur.isEmpty()) ins else "$cur\n$ins")
+                        etInput.setSelection(etInput.text.length)
+                        toast("Файл добавлен в поле ввода")
+                    }
+                }
+                else -> toast("Не удалось прочитать файл: ${res.second}")
+            }
         }
     }
 
@@ -742,15 +1067,23 @@ class MainActivity : AppCompatActivity() {
         btnMic.alpha = 0.4f
         tvStatus.text = getString(R.string.listening)
         val previous = etInput.text.toString().trim()
+        voiceCommitted.setLength(0)
+        fun render(current: String) {
+            val parts = listOf(previous, voiceCommitted.toString().trim(), current.trim()).filter { it.isNotEmpty() }
+            etInput.setText(parts.joinToString(" "))
+            etInput.setSelection(etInput.text.length)
+        }
         s.start(object : SpeechInput.Callback {
             override fun onPartial(text: String) {
-                etInput.setText(if (previous.isEmpty()) text else "$previous $text")
-                etInput.setSelection(etInput.text.length)
+                render(text)
             }
 
             override fun onResult(text: String) {
-                etInput.setText(if (previous.isEmpty()) text else "$previous $text")
-                etInput.setSelection(etInput.text.length)
+                if (text.isNotBlank()) {
+                    if (voiceCommitted.isNotEmpty()) voiceCommitted.append(' ')
+                    voiceCommitted.append(text.trim())
+                }
+                render("")
             }
 
             override fun onDone() {
@@ -809,13 +1142,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        if (busy && handle != 0L) LlamaBridge.cancel(handle)
+        if (busy && handle != 0L) MurBridge.cancel(handle)
         if (listening) speech?.stop()
         speech?.destroy()
         speech = null
         wiki?.close()
         wiki = null
-        LlamaBridge.free(handle)
+        MurBridge.free(handle)
         handle = 0L
         uiScope.cancel()
         super.onDestroy()

@@ -28,6 +28,11 @@ class AppSettings(context: Context) {
         get() = prefs.getInt("context_length", 1024)
         set(v) = prefs.edit().putInt("context_length", v.coerceIn(256, 4096)).apply()
 
+    /** Краткое содержание старой части диалога (сжатие контекста). */
+    var contextSummary: String
+        get() = prefs.getString("context_summary", "") ?: ""
+        set(v) = prefs.edit().putString("context_summary", v).apply()
+
     var systemPrompt: String
         get() {
             val v = prefs.getString("system_prompt", DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT

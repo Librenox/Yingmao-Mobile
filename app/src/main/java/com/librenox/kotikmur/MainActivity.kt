@@ -44,6 +44,9 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -561,15 +564,21 @@ class MainActivity : AppCompatActivity() {
                 if (m != null) {
                     val q = m.groupValues[1].trim()
                     val w = wiki
-                    val article = if (w != null) w.search(q) else null
+                    var article = if (w != null) w.search(q) else null
+                    var fromWeb = false
+                    if (article == null && settings.webSearch) {
+                        article = withContext(Dispatchers.IO) { onlineSearch(q) }
+                        fromWeb = article != null
+                    }
                     if (article != null) {
                         val shortArticle = if (article.length > 520) article.substring(0, 520) + "…" else article
                         val lastUser = history.lastOrNull { it.role == "user" }?.text ?: q
+                        val srcLabel = if (fromWeb) "Справка из интернета" else "Справка из Википедии"
                         val prompt2 = "<|im_start|>system\n" + settings.systemPrompt + "<|im_end|>\n" +
                             "<|im_start|>user\n" + lastUser + "<|im_end|>\n" +
-                            "<|im_start|>system\nСправка из Википедии: " + shortArticle + "<|im_end|>\n" +
+                            "<|im_start|>system\n" + srcLabel + ": " + shortArticle + "<|im_end|>\n" +
                             "<|im_start|>assistant\n"
-                        history[msgIdx].text = "Ищу в Википедии…"
+                        history[msgIdx].text = if (fromWeb) "Ищу в интернете…" else "Ищу в Википедии…"
                         adapter.notifyItemChanged(msgIdx)
                         try {
                             val r2 = generateInto(msgIdx, prompt2).trim()
@@ -697,6 +706,50 @@ class MainActivity : AppCompatActivity() {
         try { tts?.stop() } catch (_: Throwable) {}
         MurBridge.cancel(handle)
         tvStatus.text = "Останавливаю…"
+    }
+
+    private fun httpGet(url: String, timeoutMs: Int = 8000): String? {
+        return try {
+            val c = URL(url).openConnection() as HttpURLConnection
+            c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs
+            c.setRequestProperty("User-Agent", "YingmaoMobile/0.1 (Librenox; offline-first)")
+            c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+        } catch (_: Throwable) { null }
+    }
+
+    /** Онлайн-поиск: Википедия (ru) → краткие выдержки; если не вышло, DuckDuckGo Instant Answer. */
+    private fun onlineSearch(query: String): String? {
+        try {
+            val q = URLEncoder.encode(query, "UTF-8")
+            val sJson = httpGet("https://ru.wikipedia.org/w/api.php?action=query&list=search&srsearch=$q&format=json&srlimit=2&utf8=1") ?: return null
+            val titles = org.json.JSONArray()
+            val sObj = JSONObject(sJson)
+            val arr = sObj.optJSONObject("query")?.optJSONArray("search")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.optString("title")?.let { titles.put(it) }
+                }
+            }
+            val out = StringBuilder()
+            for (i in 0 until titles.length()) {
+                val title = titles.optString(i)
+                if (title.isBlank()) continue
+                val tEnc = URLEncoder.encode(title, "UTF-8")
+                val sum = httpGet("https://ru.wikipedia.org/api/rest_v1/page/summary/$tEnc") ?: continue
+                val so = JSONObject(sum)
+                val ex = so.optString("extract", "")
+                if (ex.isNotBlank()) out.append(title).append(": ").append(ex).append("\n\n")
+            }
+            if (out.isNotBlank()) return out.toString().trim().take(1500)
+            // DuckDuckGo Instant Answer
+            val ddg = httpGet("https://api.duckduckgo.com/?q=$q&format=json&no_html=1&skip_disambig=1")
+            if (ddg != null) {
+                val d = JSONObject(ddg)
+                val abs = d.optString("AbstractText", "")
+                if (abs.isNotBlank()) return (d.optString("Heading", "") + ": " + abs).trim().take(1200)
+            }
+        } catch (_: Throwable) {}
+        return null
     }
 
     private fun speak(text: String) {
@@ -990,10 +1043,15 @@ class MainActivity : AppCompatActivity() {
         etMaxTokens.setText(settings.maxTokens.toString())
         etCtxLen.setText(settings.contextLength.toString())
         etSystem.setText(settings.systemPrompt)
+        val cbWeb = CheckBox(this)
+        cbWeb.text = "Интернет-поиск, если нет в офлайн-Википедии"
+        cbWeb.isChecked = settings.webSearch
+        cbWeb.setPadding(0, 16, 0, 0)
+        (view as? LinearLayout)?.addView(cbWeb)
         val cbTts = CheckBox(this)
         cbTts.text = "Озвучивать ответы (системный TTS)"
         cbTts.isChecked = settings.ttsEnabled
-        cbTts.setPadding(0, 16, 0, 8)
+        cbTts.setPadding(0, 8, 0, 8)
         (view as? LinearLayout)?.addView(cbTts)
         val oldCtx = settings.contextLength
 
@@ -1005,6 +1063,7 @@ class MainActivity : AppCompatActivity() {
                 settings.maxTokens = etMaxTokens.text.toString().toIntOrNull()?.coerceIn(32, 512) ?: 160
                 settings.contextLength = etCtxLen.text.toString().toIntOrNull()?.coerceIn(256, 4096) ?: 1024
                 settings.systemPrompt = etSystem.text.toString().trim().ifEmpty { AppSettings.DEFAULT_SYSTEM_PROMPT }
+                settings.webSearch = cbWeb.isChecked
                 settings.ttsEnabled = cbTts.isChecked
                 if (!cbTts.isChecked) try { tts?.stop() } catch (_: Throwable) {}
                 toast("Сохранено")

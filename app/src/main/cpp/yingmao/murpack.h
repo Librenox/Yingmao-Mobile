@@ -190,6 +190,19 @@ public:
                 float s = f16_to_f32(scales[b]);
                 for (int j = 0; j < 32; j++) out[(size_t)(b * 32 + j)] = (float)q[b * 32 + j] * s;
             }
+        } else if (t.dtype == "q4_0") {
+            // блок 32: 16 байт (lo nibble = веса 0..15, hi nibble = 16..31; значение = nibble-8), затем f16-скейлы
+            long long nb = n / 32;
+            const uint8_t* q = p;
+            const uint16_t* scales = (const uint16_t*)(p + nb * 16);
+            for (long long b = 0; b < nb; b++) {
+                float s = f16_to_f32(scales[b]);
+                for (int k = 0; k < 16; k++) {
+                    uint8_t byte = q[b * 16 + k];
+                    out[(size_t)(b * 32 + k)] = (float)((int)(byte & 0x0F) - 8) * s;
+                    out[(size_t)(b * 32 + 16 + k)] = (float)((int)(byte >> 4) - 8) * s;
+                }
+            }
         } else {
             throw std::runtime_error("неизвестный dtype: " + t.dtype);
         }

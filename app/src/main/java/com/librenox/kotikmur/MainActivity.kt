@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.OpenableColumns
+import android.speech.tts.TextToSpeech
+import android.widget.CheckBox
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.Button
@@ -42,12 +44,15 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
         // Откуда приложение предлагает скачать модель (пользователь скачивает в браузере и добавляет из файла).
-        private const val MODEL_URL = "https://github.com/" // TODO: ссылка на релиз GitHub с моделью .mur
+        private const val MODEL_URL = "https://huggingface.co/Librenox/Kotik-Mur-1B"
     }
 
     private lateinit var tvStatus: TextView
@@ -88,6 +93,8 @@ class MainActivity : AppCompatActivity() {
     private var listening = false
     private val voiceCommitted = StringBuilder()
     private var wiki: WikiSearch? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
 
     // Боковое меню (выезжает слева по нажатию на три точки)
     private lateinit var drawerScrim: View
@@ -121,6 +128,24 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) handleAttach(uri)
+    }
+
+    private val requestExport = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) writeChatExport(uri)
+    }
+
+    private val requestBackup = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) writeBackup(uri)
+    }
+
+    private val requestRestore = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) restoreBackup(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -176,6 +201,14 @@ class MainActivity : AppCompatActivity() {
         btnMic.setOnClickListener { onMicClick() }
 
         setupDrawer()
+        try {
+            tts = TextToSpeech(this) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    tts?.language = Locale("ru", "RU")
+                    ttsReady = true
+                }
+            }
+        } catch (_: Throwable) {}
 
         val btnMenu = findViewById<ImageButton>(R.id.btnMenu)
         btnMenu.setOnClickListener { if (drawerOpen) closeDrawer() else openDrawer() }
@@ -407,6 +440,20 @@ class MainActivity : AppCompatActivity() {
             closeDrawer()
             confirmClearHistory()
         }
+        findViewById<View>(R.id.drawerExport).setOnClickListener {
+            closeDrawer()
+            saveHistory()
+            try { requestExport.launch("kotik_chat.txt") } catch (_: Throwable) { toast("Не удалось экспортировать") }
+        }
+        findViewById<View>(R.id.drawerBackup).setOnClickListener {
+            closeDrawer()
+            saveHistory()
+            try { requestBackup.launch("kotik_backup.zip") } catch (_: Throwable) { toast("Не удалось создать копию") }
+        }
+        findViewById<View>(R.id.drawerRestore).setOnClickListener {
+            closeDrawer()
+            try { requestRestore.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) } catch (_: Throwable) { toast("Не удалось открыть файл") }
+        }
     }
 
     private fun drawerWidthPx(): Float = 300f * resources.displayMetrics.density
@@ -553,6 +600,7 @@ class MainActivity : AppCompatActivity() {
             saveHistory()
             setBusy(false)
             updateContextBar()
+            if (!cancelRequested && settings.ttsEnabled && finalText.length > 1) speak(finalText)
             val speed = genTokens / elapsed
             tvStatus.text = String.format(
                 Locale.US, "%s • %d ток • %.1f с • %.1f ток/с",
@@ -646,8 +694,79 @@ class MainActivity : AppCompatActivity() {
     private fun stopGeneration() {
         if (!busy) return
         cancelRequested = true
+        try { tts?.stop() } catch (_: Throwable) {}
         MurBridge.cancel(handle)
         tvStatus.text = "Останавливаю…"
+    }
+
+    private fun speak(text: String) {
+        if (!settings.ttsEnabled) return
+        try {
+            if (ttsReady && tts != null) {
+                tts?.language = Locale("ru", "RU")
+                tts?.speak(text.take(700), TextToSpeech.QUEUE_FLUSH, null, "kotik")
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun writeChatExport(uri: Uri) {
+        try {
+            val sb = StringBuilder()
+            for (m in history) {
+                val who = if (m.role == "user") "Вы" else "Котик"
+                sb.append(who).append(": ").append(m.text).append("\n\n")
+            }
+            contentResolver.openOutputStream(uri)?.use { it.write(sb.toString().toByteArray(Charsets.UTF_8)) }
+            toast("Переписка экспортирована")
+        } catch (t: Throwable) { toast("Ошибка экспорта: ${t.message}") }
+    }
+
+    private fun writeBackup(uri: Uri) {
+        try {
+            saveHistory()
+            contentResolver.openOutputStream(uri)?.use { out ->
+                ZipOutputStream(out).use { zip ->
+                    fun put(name: String, data: ByteArray) {
+                        zip.putNextEntry(ZipEntry(name)); zip.write(data); zip.closeEntry()
+                    }
+                    val cf = chatsFile()
+                    if (cf.exists()) put("chats.json", cf.readBytes())
+                    val sf = File(filesDir.parentFile, "shared_prefs/kotik_settings.xml")
+                    if (sf.exists()) put("kotik_settings.xml", sf.readBytes())
+                    val att = File(filesDir, "attachments")
+                    if (att.isDirectory) att.listFiles()?.forEach { f -> if (f.isFile) put("attachments/${f.name}", f.readBytes()) }
+                }
+            }
+            toast("Резервная копия сохранена")
+        } catch (t: Throwable) { toast("Ошибка копии: ${t.message}") }
+    }
+
+    private fun restoreBackup(uri: Uri) {
+        try {
+            contentResolver.openInputStream(uri)?.use { inp ->
+                ZipInputStream(inp).use { zip ->
+                    var e = zip.nextEntry
+                    while (e != null) {
+                        val name = e.name
+                        val bytes = zip.readBytes()
+                        when {
+                            name == "chats.json" -> chatsFile().writeBytes(bytes)
+                            name == "kotik_settings.xml" -> File(filesDir.parentFile, "shared_prefs/kotik_settings.xml").writeBytes(bytes)
+                            name.startsWith("attachments/") -> {
+                                val dir = File(filesDir, "attachments"); dir.mkdirs()
+                                File(dir, name.removePrefix("attachments/")).writeBytes(bytes)
+                            }
+                        }
+                        zip.closeEntry()
+                        e = zip.nextEntry
+                    }
+                }
+            }
+            settings = AppSettings(this)
+            loadHistory()
+            updateContextBar()
+            toast("Копия восстановлена")
+        } catch (t: Throwable) { toast("Ошибка восстановления: ${t.message}") }
     }
 
     private fun addMessage(msg: ChatMessage) {
@@ -871,6 +990,11 @@ class MainActivity : AppCompatActivity() {
         etMaxTokens.setText(settings.maxTokens.toString())
         etCtxLen.setText(settings.contextLength.toString())
         etSystem.setText(settings.systemPrompt)
+        val cbTts = CheckBox(this)
+        cbTts.text = "Озвучивать ответы (системный TTS)"
+        cbTts.isChecked = settings.ttsEnabled
+        cbTts.setPadding(0, 16, 0, 8)
+        (view as? LinearLayout)?.addView(cbTts)
         val oldCtx = settings.contextLength
 
         val dlg = AlertDialog.Builder(this)
@@ -881,6 +1005,8 @@ class MainActivity : AppCompatActivity() {
                 settings.maxTokens = etMaxTokens.text.toString().toIntOrNull()?.coerceIn(32, 512) ?: 160
                 settings.contextLength = etCtxLen.text.toString().toIntOrNull()?.coerceIn(256, 4096) ?: 1024
                 settings.systemPrompt = etSystem.text.toString().trim().ifEmpty { AppSettings.DEFAULT_SYSTEM_PROMPT }
+                settings.ttsEnabled = cbTts.isChecked
+                if (!cbTts.isChecked) try { tts?.stop() } catch (_: Throwable) {}
                 toast("Сохранено")
                 if (settings.contextLength != oldCtx && modelReady) {
                     val f = File(modelsDir(), settings.selectedModel)
@@ -1146,6 +1272,8 @@ class MainActivity : AppCompatActivity() {
         if (listening) speech?.stop()
         speech?.destroy()
         speech = null
+        try { tts?.stop(); tts?.shutdown() } catch (_: Throwable) {}
+        tts = null
         wiki?.close()
         wiki = null
         MurBridge.free(handle)

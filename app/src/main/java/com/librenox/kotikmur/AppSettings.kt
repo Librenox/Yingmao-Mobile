@@ -28,6 +28,11 @@ class AppSettings(context: Context) {
         get() = prefs.getInt("context_length", 1024)
         set(v) = prefs.edit().putInt("context_length", v.coerceIn(256, 4096)).apply()
 
+    /** Озвучивать ответы через системный TTS. */
+    var ttsEnabled: Boolean
+        get() = prefs.getBoolean("tts_enabled", false)
+        set(v) = prefs.edit().putBoolean("tts_enabled", v).apply()
+
     /** Краткое содержание старой части диалога (сжатие контекста). */
     var contextSummary: String
         get() = prefs.getString("context_summary", "") ?: ""

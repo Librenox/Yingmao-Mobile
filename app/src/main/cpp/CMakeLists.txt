@@ -1,12 +1,11 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(kotikmur CXX C)
+project(kotikmur CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Наш форк llama.cpp с поддержкой архитектуры Mur (GLA + GQA + PLE)
-add_subdirectory(llama.cpp)
-
-add_library(llama_bridge SHARED llama_bridge.cpp)
-target_link_libraries(llama_bridge PRIVATE llama log)
-target_compile_options(llama_bridge PRIVATE -O3 -fexceptions -frtti)
+# Наш движок Yingmao («Теневой кот») — формат .mur (MurPack), NEON-ядра на arm64
+add_library(mur_bridge SHARED mur_bridge.cpp)
+target_include_directories(mur_bridge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/yingmao)
+target_link_libraries(mur_bridge PRIVATE log)
+target_compile_options(mur_bridge PRIVATE -O3 -fexceptions -frtti -fvisibility=hidden)

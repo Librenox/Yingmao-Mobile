@@ -28,6 +28,11 @@ class AppSettings(context: Context) {
         get() = prefs.getInt("context_length", 1024)
         set(v) = prefs.edit().putInt("context_length", v.coerceIn(256, 4096)).apply()
 
+    /** Разрешить интернет-поиск, когда офлайн-Википедия не нашла статью. */
+    var webSearch: Boolean
+        get() = prefs.getBoolean("web_search", false)
+        set(v) = prefs.edit().putBoolean("web_search", v).apply()
+
     /** Озвучивать ответы через системный TTS. */
     var ttsEnabled: Boolean
         get() = prefs.getBoolean("tts_enabled", false)

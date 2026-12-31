@@ -492,7 +492,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAbout() {
         val d = AlertDialog.Builder(this)
-            .setTitle("Теневой кот Мобайл")
+            .setTitle("Yingmao")
             .setMessage(
                 "Офлайн-ИИ-ассистент от Librenox.\n\n" +
                     "Версия: 0.1.0\n" +
@@ -559,6 +559,36 @@ class MainActivity : AppCompatActivity() {
                 reply = "Ошибка: ${t.message}"
             }
 
+            if (!cancelRequested) {
+                val preCalc = Calculator.hintFor(text) ?: Calculator.unitHintFor(text)
+                if (preCalc != null) {
+                    val valPart = preCalc.substringAfterLast(" = ")
+                    if (valPart.isNotEmpty() && !reply.contains(valPart)) reply = preCalc
+                }
+            }
+
+            if (!cancelRequested) {
+                val calcExpr = Calculator.extractTag(reply)
+                if (calcExpr != null) {
+                    val cv = Calculator.eval(calcExpr)
+                    if (cv != null) {
+                        val lastUser = history.lastOrNull { it.role == "user" }?.text ?: calcExpr
+                        val prompt2 = "<|im_start|>system\n" + settings.systemPrompt + "<|im_end|>\n" +
+                            "<|im_start|>user\n" + lastUser + "<|im_end|>\n" +
+                            "<|im_start|>system\nКалькулятор: " + calcExpr + " = " + cv + "<|im_end|>\n" +
+                            "<|im_start|>assistant\n"
+                        try {
+                            val r2 = generateInto(msgIdx, prompt2).trim()
+                            reply = Calculator.applyTags(Regex("<wiki>.*?</wiki>", RegexOption.DOT_MATCHES_ALL).replace(r2, "")).trim()
+                        } catch (t: Throwable) {
+                            reply = "Ошибка: ${t.message}"
+                        }
+                    } else {
+                        reply = Calculator.applyTags(reply)
+                    }
+                    if (reply.isEmpty()) reply = cv?.let { "$calcExpr = $it" } ?: "?"
+                }
+            }
             if (!cancelRequested) {
                 val m = Regex("<wiki>(.*?)</wiki>", RegexOption.DOT_MATCHES_ALL).find(reply)
                 if (m != null) {
@@ -881,6 +911,14 @@ class MainActivity : AppCompatActivity() {
         for (m in recent.asReversed()) {
             sb.append("<|im_start|>").append(m.role).append("\n")
                 .append(m.text).append("<|im_end|>\n")
+        }
+        val lastUserText = history.lastOrNull { it.role == "user" }?.text
+        if (lastUserText != null) {
+            val calcHint = Calculator.hintFor(lastUserText) ?: Calculator.unitHintFor(lastUserText)
+            if (calcHint != null) {
+                sb.append("<|im_start|>system\nКалькулятор: ").append(calcHint)
+                    .append(". Обязательно используй это точное значение в ответе.<|im_end|>\n")
+            }
         }
         sb.append("<|im_start|>assistant\n")
         return sb.toString()

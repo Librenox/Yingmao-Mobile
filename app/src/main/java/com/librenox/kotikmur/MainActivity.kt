@@ -560,6 +560,8 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (!cancelRequested) {
+                val dateAns = Calculator.dateAnswerFor(text)
+                if (dateAns != null) reply = dateAns
                 val preCalc = Calculator.hintFor(text) ?: Calculator.unitHintFor(text)
                 if (preCalc != null) {
                     val valPart = preCalc.substringAfterLast(" = ")

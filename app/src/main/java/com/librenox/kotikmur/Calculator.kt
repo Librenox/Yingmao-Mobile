@@ -263,4 +263,24 @@ object Calculator {
             else -> u
         }
     }
+
+    /** Ответы на вопросы о текущей дате/годе/времени (инструмент даты). */
+    fun dateAnswerFor(userText: String): String? {
+        val t = userText.lowercase(Locale.ROOT)
+        fun has(x: String) = t.contains(x)
+        val askDate = has("сегодня дата") || has("сегодняшняя дата") || has("какая дата") || has("какое сегодня число") ||
+            has("сегодня число") || has("какое число") || has("сегодня день") || has("день недели") || has("какой сегодня день")
+        val askYear = has("сейчас год") || has("сегодня год") || has("какой год") || has("какой сейчас год") || has("текущий год")
+        val askTime = has("который час") || has("сколько времени") || has("текущее время")
+        if (!askDate && !askYear && !askTime) return null
+        val cal = java.util.Calendar.getInstance()
+        val months = arrayOf("января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря")
+        val days = arrayOf("воскресенье","понедельник","вторник","среда","четверг","пятница","суббота")
+        val y = cal.get(java.util.Calendar.YEAR)
+        return when {
+            askTime && !askDate && !askYear -> String.format(Locale.US, "Сейчас %02d:%02d.", cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE))
+            askYear && !askDate -> "Сейчас $y год."
+            else -> "Сегодня ${cal.get(java.util.Calendar.DAY_OF_MONTH)} ${months[cal.get(java.util.Calendar.MONTH)]} $y года, ${days[cal.get(java.util.Calendar.DAY_OF_WEEK) - 1]}."
+        }
+    }
 }

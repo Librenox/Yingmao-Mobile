@@ -5,7 +5,6 @@
 Таблицы: articles(id, title, text) + terms(term, aid, weight) с индексом по term.
 """
 import re, sqlite3, sys, os
-***REMOVED***
 import pyarrow.parquet as pq
 
 SRC = sys.argv[1] if len(sys.argv) > 1 else 'ruwiki_00001.parquet'
